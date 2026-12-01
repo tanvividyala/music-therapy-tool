@@ -2,8 +2,16 @@
 // Python backend directly.
 // Mood points are [valence, arousal] on a -1..+1 scale.
 
-// PLACEHOLDER distress rule (FR-2, UT-1). Swap here without code changes.
-export const DISTRESS_STRESS_THRESHOLD = 9 // stress 1-10; this or higher triggers
+// Distress rule (FR-2, UT-1). Swap here without code changes.
+// Question 2 = stress slider + wellbeing sliders, all 1-10. Crisis screen shows
+// when their sum >= DISTRESS_SUM_THRESHOLD or any one >= DISTRESS_ITEM_THRESHOLD.
+export const DISTRESS_SUM_THRESHOLD = 20
+export const DISTRESS_ITEM_THRESHOLD = 8
+
+// Wellbeing items are answered on a 1-10 slider from No to Yes, starting at 5.
+// Note: stress also starts at 5, so untouched defaults sum to 20 and meet the
+// distress rule (kept on purpose).
+export const WELLBEING_SCALE = { min: 1, max: 10, initial: 5, minLabel: 'No', maxLabel: 'Yes' }
 
 export const WELLBEING_ITEMS = [
   { id: 'hopeless', text: 'Over the last two weeks, have you often felt down, depressed or hopeless?' },

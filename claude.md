@@ -27,7 +27,7 @@ Muiso follows the iso principle from music therapy: the playlist starts where th
 Should take no more than 5 minutes to fill out.
 
 1. **Current mood.** "How are you feeling right now?" Pick a spot on a mood grid (valence and arousal) or choose stones.
-2. **Stress and wellbeing.** Stress level from 1 to 10, plus 2 or 3 short wellbeing items. These feed the crisis check.
+2. **Stress and wellbeing.** Stress level from 1 to 10, plus 2 or 3 short wellbeing items, each answered on a 1-10 slider where 1 is "No" and 10 is "Yes". These feed the crisis check.
 3. **Goal.** "Where do you want to end up?" Choose from goal tags: Calm, Focus, Sleep, Uplift, Release (cathartic), Hype.
 4. **Texture tags (optional).** Lyrics or instrumental, soft or loud, familiar or new.
 5. **Session length.** 30, 45 or 60 minutes.
@@ -165,9 +165,9 @@ Three diagrams are planned. The images live in the original spec PDF and are not
 ### Unit tests
 
 **UT-1 Distress detection** (traces to FR-2)
-- Preconditions: the distress rule is set in config. Placeholder rule for now: stress of 9 or higher, or any wellbeing item flagged. This will be replaced once the real rule is decided.
-- Steps: call `is_distress(answer)`, which returns True when answers suggest extreme distress. Inputs are the stress level (1-10) and a few short wellbeing answers. If True, the app shows crisis resources instead of the playlist.
-- Expected: the function returns three answers for three test inputs: (a) True, (b) False, (c) True.
+- Preconditions: the distress rule is set in config. Current rule: the sum of the stress and wellbeing responses (all 1-10) is 20 or more, or any single response is 8 or more.
+- Steps: call `is_distress(answer)`, which returns True when answers suggest extreme distress. Inputs are the stress level (1-10) and the wellbeing slider answers (1 = No, 10 = Yes). If True, the app shows crisis resources instead of the playlist.
+- Expected: the function returns three answers for three test inputs: (a) stress 5, wellbeing 5/5/5 (sum 20) gives True, (b) stress 5, wellbeing 4/4/4 gives False, (c) stress 2, wellbeing 1/8/1 gives True.
 - Postconditions: the function only returns a boolean. It does not save data or trigger playlist creation.
 
 **UT-2 Calm score** (traces to FR-3)
@@ -219,7 +219,7 @@ Three diagrams are planned. The images live in the original spec PDF and are not
 
 ### Open questions in the spec
 
-- Final distress rule for `is_distress` (currently a placeholder).
+- Final distress rule for `is_distress` (currently sum >= 20 or any response >= 8; thresholds in config).
 - Route definition for the Hype goal.
 - Exact blend of lyric, MuSe and BPM signals in `est_valence`, `est_arousal` and `calm_score`.
 - How genre match is scored, since the schema stores genre as a single TEXT field.

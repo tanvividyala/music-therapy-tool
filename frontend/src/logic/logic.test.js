@@ -9,9 +9,15 @@ import { calmScore } from './scoring.js'
 
 describe('UT-1 distress detection (FR-2)', () => {
   it('returns True, False, True for the three test inputs', () => {
-    expect(isDistress({ stress: 10, wellbeingFlags: [false, false] })).toBe(true)
-    expect(isDistress({ stress: 4, wellbeingFlags: [false, false] })).toBe(false)
-    expect(isDistress({ stress: 3, wellbeingFlags: [false, true] })).toBe(true)
+    expect(isDistress({ stress: 5, wellbeing: [5, 5, 5] })).toBe(true) // sum 20
+    expect(isDistress({ stress: 5, wellbeing: [4, 4, 4] })).toBe(false) // sum 17
+    expect(isDistress({ stress: 2, wellbeing: [1, 8, 1] })).toBe(true) // one item at 8
+  })
+
+  it('uses inclusive thresholds and counts stress as a response', () => {
+    expect(isDistress({ stress: 7, wellbeing: [7, 4, 1] })).toBe(false) // sum 19
+    expect(isDistress({ stress: 8, wellbeing: [1, 1, 1] })).toBe(true)
+    expect(isDistress({ stress: 7, wellbeing: [1, 1, 1] })).toBe(false)
   })
 })
 
