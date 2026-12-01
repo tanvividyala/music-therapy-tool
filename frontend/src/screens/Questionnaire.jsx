@@ -1,7 +1,8 @@
 // FR-2: mood, stress (1-10), wellbeing items, goal, texture, length, genres.
 import { useEffect, useState } from 'react'
 import MoodGrid from '../components/MoodGrid.jsx'
-import { GOAL_TAGS, ROUTES, SESSION_LENGTHS, WELLBEING_ITEMS } from '../config.js'
+import WellbeingSliders, { initialWellbeing } from '../components/WellbeingSliders.jsx'
+import { GOAL_TAGS, ROUTES, SESSION_LENGTHS } from '../config.js'
 import { describeMood, recommendGoal } from '../logic/questionnaire.js'
 import { RESTING, useAura } from '../aura.js'
 
@@ -18,7 +19,7 @@ function Chip({ name, checked, onChange, disabled, children }) {
 export default function Questionnaire({ onSubmit, loadTaste, busy }) {
   const [mood, setMood] = useState(null)
   const [stress, setStress] = useState(5)
-  const [wellbeing, setWellbeing] = useState(WELLBEING_ITEMS.map(() => null))
+  const [wellbeing, setWellbeing] = useState(initialWellbeing)
   const [goal, setGoal] = useState(null)
   const [texture, setTexture] = useState({ lyrics: '', loudness: '', familiarity: '' })
   const [length, setLength] = useState(30)
@@ -41,8 +42,7 @@ export default function Questionnaire({ onSubmit, loadTaste, busy }) {
   useAura(mood || RESTING, goal && ROUTES[goal] ? ROUTES[goal].end : mood || RESTING)
 
   const rec = mood ? recommendGoal(mood) : null
-  const wellbeingDone = wellbeing.every((w) => w !== null)
-  const ready = mood && goal && ROUTES[goal] && wellbeingDone && !busy
+  const ready = mood && goal && ROUTES[goal] && !busy
 
   function submit(e) {
     e.preventDefault()
@@ -50,7 +50,7 @@ export default function Questionnaire({ onSubmit, loadTaste, busy }) {
     onSubmit({
       mood,
       stress,
-      wellbeingFlags: wellbeing,
+      wellbeing,
       goal,
       texture,
       length,
@@ -95,23 +95,7 @@ export default function Questionnaire({ onSubmit, loadTaste, busy }) {
             </span>
             <input type="range" min={1} max={10} value={stress} onChange={(e) => setStress(Number(e.target.value))} />
           </label>
-          {WELLBEING_ITEMS.map((item, i) => (
-            <div key={item.id} className="choice-row" role="radiogroup" aria-label={item.text}>
-              <p>{item.text}</p>
-              <div className="chips">
-                {[[false, 'No'], [true, 'Yes']].map(([val, label]) => (
-                  <Chip
-                    key={label}
-                    name={item.id}
-                    checked={wellbeing[i] === val}
-                    onChange={() => setWellbeing(wellbeing.map((w, j) => (j === i ? val : w)))}
-                  >
-                    {label}
-                  </Chip>
-                ))}
-              </div>
-            </div>
-          ))}
+          <WellbeingSliders value={wellbeing} onChange={setWellbeing} />
         </fieldset>
 
         <fieldset className="step">
@@ -185,7 +169,7 @@ export default function Questionnaire({ onSubmit, loadTaste, busy }) {
         <div className="submit-bar">
           {!ready && !busy && (
             <p className="muted">
-              Still needed: {[!mood && 'mood', !wellbeingDone && 'wellbeing answers', !goal && 'goal'].filter(Boolean).join(', ')}
+              Still needed: {[!mood && 'mood', !goal && 'goal'].filter(Boolean).join(', ')}
             </p>
           )}
           <button type="submit" className="btn btn-primary" disabled={!ready}>

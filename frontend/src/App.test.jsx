@@ -26,8 +26,8 @@ async function toQuestionnaire() {
 
 function answerWellbeing(value) {
   for (const name of ['hopeless', 'cope', 'sleep']) {
-    const radios = document.querySelectorAll(`input[name="${name}"]`)
-    fireEvent.click(radios[value ? 1 : 0])
+    const slider = document.querySelector(`input[name="${name}"]`)
+    fireEvent.change(slider, { target: { value: value ? 10 : 1 } })
   }
 }
 

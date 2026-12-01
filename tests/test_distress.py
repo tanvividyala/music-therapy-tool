@@ -1,23 +1,33 @@
-"""UT-1: Distress detection (FR-2)."""
+"""UT-1: Distress detection (FR-2).
+
+Rule: stress + wellbeing sliders (all 1-10) sum to 20 or more, or any single
+response is 8 or more.
+"""
 
 from tmr.questionnaire import is_distress
 
 
 def test_ut1_distress_detection():
-    # (a) stress 10 -> distress
-    assert is_distress({"stress": 10, "wellbeing_flags": []}) is True
-    # (b) stress 3, nothing flagged -> no distress
-    assert is_distress({"stress": 3, "wellbeing_flags": [False, False]}) is False
-    # (c) stress 9 sits exactly on the placeholder cutoff -> distress
-    assert is_distress({"stress": 9, "wellbeing_flags": [False, False]}) is True
+    # (a) sum reaches 20 exactly -> distress
+    assert is_distress({"stress": 5, "wellbeing": [5, 5, 5]}) is True
+    # (b) sum 17, nothing at 8 or above -> no distress
+    assert is_distress({"stress": 5, "wellbeing": [4, 4, 4]}) is False
+    # (c) one wellbeing item at 8 -> distress even though the sum is low
+    assert is_distress({"stress": 2, "wellbeing": [1, 8, 1]}) is True
 
 
-def test_ut1_flagged_wellbeing_item_triggers_even_at_low_stress():
-    assert is_distress({"stress": 2, "wellbeing_flags": [False, True]}) is True
+def test_ut1_sum_just_below_threshold_is_not_distress():
+    assert is_distress({"stress": 7, "wellbeing": [7, 4, 1]}) is False
+
+
+def test_ut1_item_threshold_is_inclusive_and_includes_stress():
+    assert is_distress({"stress": 8, "wellbeing": [1, 1, 1]}) is True
+    assert is_distress({"stress": 7, "wellbeing": [1, 1, 1]}) is False
+    assert is_distress({"stress": 1, "wellbeing": [7, 1, 1]}) is False
 
 
 def test_ut1_does_not_change_its_input():
-    answers = {"stress": 10, "wellbeing_flags": [False]}
-    before = {"stress": 10, "wellbeing_flags": [False]}
+    answers = {"stress": 10, "wellbeing": [1, 2, 3]}
+    before = {"stress": 10, "wellbeing": [1, 2, 3]}
     is_distress(answers)
     assert answers == before

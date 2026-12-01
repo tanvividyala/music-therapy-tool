@@ -1,13 +1,13 @@
 // FR-6: optional post-session debrief and pilot comparison.
 import { useState } from 'react'
 import MoodGrid from '../components/MoodGrid.jsx'
-import { WELLBEING_ITEMS } from '../config.js'
+import WellbeingSliders, { initialWellbeing } from '../components/WellbeingSliders.jsx'
 import { RESTING, RESTING_GOAL, useAura } from '../aura.js'
 
 export function Debrief({ onSubmit, onSkip }) {
   const [mood, setMood] = useState(null)
   const [stress, setStress] = useState(5)
-  const [wellbeing, setWellbeing] = useState(WELLBEING_ITEMS.map(() => false))
+  const [wellbeing, setWellbeing] = useState(initialWellbeing)
   useAura(mood || RESTING, mood || RESTING)
   return (
     <section className="debrief">
@@ -23,20 +23,9 @@ export function Debrief({ onSubmit, onSkip }) {
         </span>
         <input type="range" min={1} max={10} value={stress} onChange={(e) => setStress(Number(e.target.value))} />
       </label>
-      {WELLBEING_ITEMS.map((item, i) => (
-        <div key={item.id}>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={wellbeing[i]}
-              onChange={(e) => setWellbeing(wellbeing.map((w, j) => (j === i ? e.target.checked : w)))}
-            />{' '}
-            {item.text}
-          </label>
-        </div>
-      ))}
+      <WellbeingSliders value={wellbeing} onChange={setWellbeing} />
       <div className="actions">
-        <button type="button" className="btn btn-primary" disabled={!mood} onClick={() => onSubmit({ mood, stress, wellbeingFlags: wellbeing })}>Submit</button>
+        <button type="button" className="btn btn-primary" disabled={!mood} onClick={() => onSubmit({ mood, stress, wellbeing })}>Submit</button>
         <button type="button" className="btn btn-quiet" onClick={onSkip}>Skip</button>
       </div>
       </div>

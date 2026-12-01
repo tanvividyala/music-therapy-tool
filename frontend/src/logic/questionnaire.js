@@ -1,15 +1,17 @@
 // Mirrors src/tmr/questionnaire.py. FR-2 (questionnaire with crisis safeguard).
-import { DISTRESS_STRESS_THRESHOLD, ROUTES } from '../config.js'
+import { DISTRESS_ITEM_THRESHOLD, DISTRESS_SUM_THRESHOLD, ROUTES } from '../config.js'
 
 /**
  * UT-1: True when answers suggest severe distress (show crisis resources).
- * answers = { stress: 1-10, wellbeingFlags: boolean[] }
- * PLACEHOLDER RULE: stress >= threshold, or any wellbeing item flagged.
+ * answers = { stress: 1-10, wellbeing: number[] (1 = No .. 10 = Yes) }
+ * Rule: sum of stress + wellbeing >= DISTRESS_SUM_THRESHOLD, or any single
+ * response >= DISTRESS_ITEM_THRESHOLD.
  * Only returns a boolean; never saves data or starts a playlist.
  */
 export function isDistress(answers) {
-  const flags = answers.wellbeingFlags || []
-  return answers.stress >= DISTRESS_STRESS_THRESHOLD || flags.some(Boolean)
+  const scores = [answers.stress, ...(answers.wellbeing || [])]
+  const sum = scores.reduce((a, b) => a + b, 0)
+  return sum >= DISTRESS_SUM_THRESHOLD || scores.some((s) => s >= DISTRESS_ITEM_THRESHOLD)
 }
 
 export function routePoints(goal) {

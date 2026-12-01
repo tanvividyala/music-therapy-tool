@@ -8,18 +8,20 @@ def is_distress(answers):
 
     answers is a dict with:
         "stress": int from 1 to 10
-        "wellbeing_flags": list of booleans, True = that wellbeing item is flagged
-                           (optional, defaults to none flagged)
+        "wellbeing": list of ints from 1 (No) to 10 (Yes), one per wellbeing
+                     item (optional, defaults to none)
 
-    PLACEHOLDER RULE: stress at or above the config threshold, or any
-    wellbeing item flagged. The group will replace this with the real rule.
+    Rule (from config): the sum of stress and all wellbeing responses is at
+    least DISTRESS_SUM_THRESHOLD, or any single response is at least
+    DISTRESS_ITEM_THRESHOLD.
 
     This function only decides yes or no. It does not write to a database
     and does not start building a playlist (see UT-1 postconditions).
     """
-    stress = answers["stress"]
-    flags = answers.get("wellbeing_flags", [])
-    return stress >= config.DISTRESS_STRESS_THRESHOLD or any(flags)
+    scores = [answers["stress"], *answers.get("wellbeing", [])]
+    return sum(scores) >= config.DISTRESS_SUM_THRESHOLD or any(
+        s >= config.DISTRESS_ITEM_THRESHOLD for s in scores
+    )
 
 
 def route_points(goal):

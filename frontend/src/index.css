@@ -140,6 +140,7 @@ button.link:hover { color: var(--color-ink); text-decoration: underline; text-de
 
 .range { display: grid; gap: var(--space-xs); max-width: 32rem; }
 .range input { width: 100%; accent-color: var(--color-accent); min-height: 32px; cursor: pointer; }
+.range-ends { display: flex; justify-content: space-between; font-size: var(--text-sm); color: var(--color-ink-2); }
 
 .check { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-sm); align-items: start; max-width: 60ch; cursor: pointer; }
 .check input { width: 20px; height: 20px; margin: var(--space-3xs) 0 0; accent-color: var(--color-accent); cursor: pointer; }
