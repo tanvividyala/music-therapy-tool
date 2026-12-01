@@ -2,9 +2,9 @@
 // Shared by the questionnaire (question 2) and the pilot debrief.
 import { WELLBEING_ITEMS, WELLBEING_SCALE } from '../config.js'
 
-const { min, max, minLabel, maxLabel } = WELLBEING_SCALE
+const { min, max, initial, minLabel, maxLabel } = WELLBEING_SCALE
 
-export const initialWellbeing = () => WELLBEING_ITEMS.map(() => min)
+export const initialWellbeing = () => WELLBEING_ITEMS.map(() => initial)
 
 export default function WellbeingSliders({ value, onChange }) {
   return WELLBEING_ITEMS.map((item, i) => (
