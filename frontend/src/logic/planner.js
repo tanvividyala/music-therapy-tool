@@ -176,7 +176,7 @@ export function orderPlaylist(candidates, start, goal, length, { quality = null,
   })
 }
 
-/** FR-6 pilot "shuffled" condition: same tracks, random order. SHELVED: unused while the pilot is paused. */
+/** FR-6 pilot "shuffled" condition: same tracks, random order. */
 export function shuffled(playlist, rand = Math.random) {
   const out = [...playlist]
   for (let i = out.length - 1; i > 0; i--) {
