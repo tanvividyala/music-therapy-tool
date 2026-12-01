@@ -3,6 +3,19 @@ Muiso takes a user's mood, stress level and goal (such as winding down or focusi
 
 Live app: https://tanvividyala.github.io/music-therapy-tool/
 
+### Spotify login is limited to allowlisted accounts
+
+The app's Spotify integration runs in Spotify's **Development Mode**. In Development Mode, only Spotify accounts that the app owner has added under **User Management** in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) can use the Spotify Web API. Spotify also caps how many accounts can be added. Anyone else can still log in, but Spotify then rejects the app's requests. The error looks like:
+
+> Spotify API 403 on /me: Check settings on developer.spotify.com/dashboard, the user may not be registered.
+
+- **To get access:** ask the app owner to add the email of your Spotify account under the app's Settings → User Management. Then log out of Muiso (or clear the site's data) and log in again.
+- **Without access:** choose **Continue in demo mode (no Spotify)** on the login screen. The questionnaire, crisis safeguard and playlist generation all work. Saving to Spotify (FR-5) and pre-filling genres and artists from Spotify do not.
+- **Testing:** FT-3 (Save to Spotify) and the Spotify steps of FT-1 need an allowlisted account.
+- **Running your own copy:** register your own app in the dashboard. Add your deployed URL (for local dev, `http://127.0.0.1:5173/music-therapy-tool/`) as a redirect URI, add yourself under User Management, and set `VITE_SPOTIFY_CLIENT_ID` in `frontend/.env.local`.
+
+To open the app to the public, Spotify has to approve **extended quota mode**, which it currently grants only to registered organizations. Sharing one Spotify account, or routing other users' requests through one account's token, would break Spotify's terms, so the app does neither.
+
 ## Project structure
 
 ```

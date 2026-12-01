@@ -31,13 +31,30 @@ export async function login() {
   window.location.assign(`https://accounts.spotify.com/authorize?${params}`)
 }
 
+/** Pull Spotify's own explanation out of an error response. The Web API sends
+ * JSON ({error: {message}}), the token endpoint sends {error_description}, and
+ * some 403s (e.g. user not on the dev-mode allowlist) are plain text. */
+async function spotifyErrorDetail(res) {
+  const text = (await res.text().catch(() => '')).trim()
+  if (!text) return ''
+  try {
+    const j = JSON.parse(text)
+    return j.error?.message || j.error_description || (typeof j.error === 'string' ? j.error : '') || text
+  } catch {
+    return text.slice(0, 300)
+  }
+}
+
 async function tokenRequest(body) {
   const res = await fetch('https://accounts.spotify.com/api/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ client_id: SPOTIFY_CLIENT_ID, ...body }),
   })
-  if (!res.ok) throw new Error(`Spotify token error ${res.status}`)
+  if (!res.ok) {
+    const detail = await spotifyErrorDetail(res)
+    throw new Error(`Spotify token error ${res.status}${detail ? `: ${detail}` : ''}`)
+  }
   const t = await res.json()
   const prev = JSON.parse(localStorage.getItem(TOKEN_KEY) || '{}')
   const token = {
@@ -84,7 +101,8 @@ async function api(path, opts = {}) {
     headers: { Authorization: `Bearer ${await accessToken()}`, 'Content-Type': 'application/json', ...opts.headers },
   })
   if (!res.ok) {
-    const err = new Error(`Spotify API ${res.status} on ${path}`)
+    const detail = await spotifyErrorDetail(res)
+    const err = new Error(`Spotify API ${res.status} on ${path}${detail ? `: ${detail}` : ''}`)
     err.status = res.status
     throw err
   }
