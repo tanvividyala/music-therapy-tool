@@ -88,19 +88,24 @@ export function CrisisList() {
   )
 }
 
-export function Crisis({ onBack }) {
+export function Crisis({ onBack, onContinue, busy }) {
   useAura(null) // no glow here: plain and easy to read
   return (
     <section role="alert" className="sheet crisis">
       <h2>You don’t have to go through this alone</h2>
       <p>
-        Your answers suggest you may be going through a really hard time right now. Instead of a playlist, here are
+        Your answers suggest you may be going through a really hard time right now. Before your playlist, here are
         people who can help, any time of day:
       </p>
       <CrisisList />
       <p>If you are in immediate danger, call 911 or your local emergency number now.</p>
       <div className="actions">
-        <button type="button" className="btn btn-secondary" onClick={onBack}>Return to questionnaire</button>
+        {onContinue && (
+          <button type="button" className="btn btn-primary" onClick={onContinue} disabled={busy}>
+            {busy ? 'Building…' : 'Continue to my playlist'}
+          </button>
+        )}
+        <button type="button" className="btn btn-secondary" onClick={onBack} disabled={busy}>Return to questionnaire</button>
       </div>
     </section>
   )

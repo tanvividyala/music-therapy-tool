@@ -196,8 +196,8 @@ Three diagrams are planned. The images live in the original spec PDF and are not
 **FT-2 Crisis safeguard** (traces to FR-2, NFR-3)
 - Preconditions: user is logged in and has acknowledged the disclaimer.
 - Steps: submit the questionnaire with stress = 10 and wellbeing answers that flag distress.
-- Expected: crisis resources screen shows, including 988. No playlist is shown.
-- Postconditions: no Spotify playlist is created. No playlist items are stored. The session row may record `crisis_shown = TRUE`. User can return to the questionnaire.
+- Expected: crisis resources screen shows, including 988. No playlist is shown until the user chooses to continue.
+- Postconditions: no Spotify playlist is created and no playlist items are stored unless the user continues. The session row records `crisis_shown = TRUE`. User can return to the questionnaire or continue to playlist generation.
 
 **FT-3 Save to Spotify** (traces to FR-5, FR-1, NFR-2)
 - Preconditions: a generated playlist of N tracks is displayed. User's Spotify session is active.

@@ -31,13 +31,27 @@ function answerWellbeing(value) {
   }
 }
 
-it('FT-2: distress answers show crisis resources, no playlist', async () => {
+it('FT-2: distress answers show crisis resources first, then the user can continue to the playlist', async () => {
   await toQuestionnaire()
   clickGrid(50, 30)
   answerWellbeing(true)
   fireEvent.click(screen.getByLabelText(/Calm/))
   fireEvent.click(screen.getByText('Build my playlist'))
   expect((await screen.findByRole('alert')).textContent).toMatch(/988/)
+  expect(screen.queryByText(/Your Calm playlist/)).toBeNull()
+  fireEvent.click(screen.getByText('Continue to my playlist'))
+  expect(await screen.findByText(/Your Calm playlist/)).toBeTruthy()
+})
+
+it('FT-2: returning from the crisis screen goes back to the questionnaire', async () => {
+  await toQuestionnaire()
+  clickGrid(50, 30)
+  answerWellbeing(true)
+  fireEvent.click(screen.getByLabelText(/Calm/))
+  fireEvent.click(screen.getByText('Build my playlist'))
+  await screen.findByRole('alert')
+  fireEvent.click(screen.getByText('Return to questionnaire'))
+  expect(await screen.findByText('Build my playlist')).toBeTruthy()
   expect(screen.queryByText(/Your Calm playlist/)).toBeNull()
 })
 
@@ -59,6 +73,23 @@ it('FT-1: questionnaire to playlist, session stage changes, end returns to playl
   expect(screen.getByTestId('stage-label').textContent).toMatch(/SETTLE/)
   expect(screen.getByTestId('commentary').textContent).not.toBe(firstComment)
   fireEvent.click(screen.getByText('End session'))
+  expect(await screen.findByText(/Quick debrief/)).toBeTruthy()
+  fireEvent.click(screen.getByText('Skip'))
+  expect(await screen.findByText(/Mood pilot/)).toBeTruthy()
+})
+
+it('FR-6: consenting tester runs a blinded session, skips the debrief, and it is counted in the pilot', async () => {
+  await toQuestionnaire()
+  clickGrid(78, 52)
+  answerWellbeing(false)
+  fireEvent.click(screen.getByLabelText(/Calm/))
+  fireEvent.click(screen.getByLabelText(/mood pilot/))
+  fireEvent.click(screen.getByText('Build my playlist'))
   expect(await screen.findByText(/Your Calm playlist/)).toBeTruthy()
-  expect(screen.queryByText(/Pilot/)).toBeNull()
+  fireEvent.click(screen.getByText('Start guided session'))
+  expect(screen.queryByTestId('stage-label')).toBeNull() // blinded: no stage cues
+  fireEvent.click(screen.getByText('End session'))
+  fireEvent.click(await screen.findByText('Skip'))
+  expect(await screen.findByText(/Mood pilot/)).toBeTruthy()
+  expect(screen.getByText(/Pilot sessions: 1\. Skipped debriefs: 1\./)).toBeTruthy()
 })
