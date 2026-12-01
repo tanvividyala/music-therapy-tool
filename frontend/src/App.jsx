@@ -36,6 +36,7 @@ export default function App() {
   const [error, setError] = useState(null)
   const [result, setResult] = useState(null)
   const [session, setSession] = useState(null) // saved session row for the current playlist (FR-6 debrief)
+  const [intake, setIntake] = useState(null) // { stress, wellbeing } from the questionnaire; debrief sliders start here (not stored)
   const [busy, setBusy] = useState(false)
   const [pending, setPending] = useState(null) // { answers, base } while the crisis screen is up (FR-2)
   const [moodModel, setMoodModel] = useState(readModel)
@@ -160,6 +161,7 @@ export default function App() {
       }
       store.saveSession(user.id, s)
       setSession(s)
+      setIntake({ stress: answers.stress, wellbeing: answers.wellbeing })
       setResult({ ...res, goalName: answers.goal })
       setScreen('playlist')
       if (user.spotify) resolveTracks(res.playlist)
@@ -268,7 +270,7 @@ export default function App() {
       {screen === 'session' && result && (
         <Session result={result} blinded={blinded} onEnd={() => setScreen(session ? 'debrief' : 'playlist')} />
       )}
-      {screen === 'debrief' && session && <Debrief onSubmit={submitDebrief} onSkip={skipDebrief} />}
+      {screen === 'debrief' && session && <Debrief initial={intake} onSubmit={submitDebrief} onSkip={skipDebrief} />}
       {screen === 'pilot' && <PilotResults sessions={store.getSessions(user.id)} onBack={() => setScreen('questionnaire')} />}
     </main>
   )

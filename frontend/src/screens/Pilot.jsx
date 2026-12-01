@@ -4,10 +4,12 @@ import MoodGrid from '../components/MoodGrid.jsx'
 import WellbeingSliders, { initialWellbeing } from '../components/WellbeingSliders.jsx'
 import { RESTING, RESTING_GOAL, useAura } from '../aura.js'
 
-export function Debrief({ onSubmit, onSkip }) {
+// initial = { stress, wellbeing } from the questionnaire: the sliders start where
+// the user left them at intake. Falls back to the usual defaults.
+export function Debrief({ initial, onSubmit, onSkip }) {
   const [mood, setMood] = useState(null)
-  const [stress, setStress] = useState(5)
-  const [wellbeing, setWellbeing] = useState(initialWellbeing)
+  const [stress, setStress] = useState(initial?.stress ?? 5)
+  const [wellbeing, setWellbeing] = useState(() => (initial?.wellbeing ? [...initial.wellbeing] : initialWellbeing()))
   useAura(mood || RESTING, mood || RESTING)
   return (
     <section className="debrief">
