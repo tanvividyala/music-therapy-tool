@@ -25,7 +25,7 @@ async function toQuestionnaire() {
 }
 
 function answerWellbeing(value) {
-  for (const name of ['hopeless', 'cope', 'sleep']) {
+  for (const name of ['hopeless', 'cope']) {
     const slider = document.querySelector(`input[name="${name}"]`)
     fireEvent.change(slider, { target: { value: value ? 10 : 1 } })
   }
@@ -75,7 +75,7 @@ it('FT-1: questionnaire to playlist, session stage changes, end returns to playl
   fireEvent.click(screen.getByText('End session'))
   expect(await screen.findByText(/Quick debrief/)).toBeTruthy()
   // FR-6: debrief sliders start at the intake answers (stress 5, wellbeing 1/1/1)
-  for (const name of ['hopeless', 'cope', 'sleep']) {
+  for (const name of ['hopeless', 'cope']) {
     expect(document.querySelector(`input[name="${name}"]`).value).toBe('1')
   }
   expect(screen.getByText(/Stress level now/).querySelector('strong').textContent).toBe('5')

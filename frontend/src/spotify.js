@@ -3,7 +3,7 @@
 // browser. Tokens sit in localStorage so the user stays signed in across
 // browser restarts until they log out.
 import { SPOTIFY_CLIENT_ID, SPOTIFY_SCOPES } from './config.js'
-import { intensity } from './logic/mood.js'
+import { AUDIO_FEATURES, intensity } from './logic/mood.js'
 
 const TOKEN_KEY = 'muiso.spotify.token'
 const VERIFIER_KEY = 'muiso.spotify.verifier'
@@ -272,8 +272,12 @@ let explorerKey = ''
  *
  * explorer.start() runs the first rounds; explorer.more() runs the next round
  * and returns its new songs, or null when there is nothing left to search.
+ *
+ * scoreMood(features) -> [valence, arousal] or null: the learned mood model
+ * (mood.js estimateMood with the catalog's exported coefficients). features are
+ * the ReccoBeats audio features plus the song's genre.
  */
-export function tasteExplorer(estimateMood, chosenGenres = []) {
+export function tasteExplorer(scoreMood, chosenGenres = []) {
   const key = chosenGenres.map((g) => g.toLowerCase()).join('|')
   if (explorer && explorerKey === key) return explorer
   explorerKey = key
@@ -302,23 +306,27 @@ export function tasteExplorer(estimateMood, chosenGenres = []) {
     for (const { track, source, genre } of fresh) {
       const f = features[track.id]
       if (!f) continue
-      const mood = estimateMood(f)
+      const songGenre = genre || artistGenre[track.artists?.[0]?.id] || ''
+      // Kept so lyric scores can be folded in later (mood model, FR-3).
+      const audio = Object.fromEntries(AUDIO_FEATURES.map((k) => [k, f[k]]))
+      const mood = scoreMood({ ...audio, genre: songGenre })
       if (!mood || f.tempo == null || f.tempo < BPM_RANGE[0] || f.tempo > BPM_RANGE[1]) continue
       songs.push({
         song_id: `spotify:${track.id}`,
         spotify_id: track.id,
         title: track.name,
         artist: (track.artists || []).map((a) => a.name).join(', '),
-        genre: genre || artistGenre[track.artists?.[0]?.id] || '',
+        genre: songGenre,
         bpm: f.tempo,
         duration_min: track.duration_ms / 60000,
         lyric_valence: null,
         instrumental: f.instrumentalness != null && f.instrumentalness > 0.5,
         intensity: intensity(f), // soft/loud texture tag
-        // Kept so lyric scores can be folded in later (rule model, FR-3).
-        features: { energy: f.energy, valence: f.valence, acousticness: f.acousticness, loudness: f.loudness, mode: f.mode },
-        // Only the rule model runs in the browser, so both slots hold it.
-        mood: { rules: mood, learned: mood },
+        features: audio,
+        mood,
+        valence: mood[0],
+        arousal: mood[1],
+        est_arousal: mood[1],
         image: coverOf(track),
         source,
       })

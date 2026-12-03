@@ -26,25 +26,29 @@ music-therapy-tool/
 │   └── src/
 │       ├── App.jsx            Screen flow: login → disclaimer → questionnaire → playlist → session → debrief → pilot results
 │       ├── screens/           One file per screen (questionnaire, playlist, guided session, crisis, debrief and pilot results)
-│       ├── components/        Mood grid, and the temporary Rules/Learned model toggle
-│       ├── logic/             JavaScript ports of the Python logic: scoring, playlist ordering,
-│       │                      distress check, and catalog loading
+│       ├── components/        Mood grid, mood ribbon and wellbeing sliders
+│       ├── logic/             JavaScript ports of the Python logic: the learned mood model, scoring,
+│       │                      playlist ordering, distress check, and catalog loading
 │       ├── spotify.js         Spotify login (PKCE) and saving playlists
 │       ├── storage.js         Answers and mood ratings, kept per user on their device
 │       └── config.js          Mirrors src/tmr/config.py (routes, distress rule, Spotify scopes)
 ├── notebooks/
 │   └── 01_build_catalog.ipynb Data pipeline: MuSe → audio features (ReccoBeats) → lyrics (Genius)
-│                              → lyric emotion scores → mood models → catalog.db and catalog.json
+│                              → lyric emotion scores and Claude's reading → learned mood model
+│                              → catalog.db and catalog.json
 ├── src/tmr/                   Python core (tmr = Therapeutic Music Recommender)
 │   ├── config.py              Session lengths, mood routes, distress rule, per-goal BPM ranges
 │   ├── questionnaire.py       Distress check for the crisis safeguard
-│   ├── mood.py                Rule-based mood estimate (valence, arousal) for any song
+│   ├── mood_model.py          Learned mood model (valence, arousal) for any song; mirrored in the browser
+│   ├── lyrics.py              Lyric fetching, cleaning and emotion-classifier scores
+│   ├── llm_lyrics.py          Claude reads lyrics and rates their mood (needs ANTHROPIC_API_KEY)
+│   ├── lyrics_api.py          Local service that scores lyrics live for the web app
 │   ├── scoring.py             Calm score from arousal, tempo and lyrics
 │   ├── planner.py             Orders songs from the listener's mood toward their goal
 │   ├── catalog.py             catalog.db schema (songs table)
 │   ├── pilot.py               pilot.db schema (sessions, playlist items)
 │   └── spotify_client.py      Spotify client stubs (the working version is in frontend/)
-├── tests/                     Unit tests (UT-1 to UT-3, mood rules, database schemas)
+├── tests/                     Unit tests (UT-1 to UT-3, mood model, lyric scoring, database schemas)
 ├── data/                      Datasets and API caches (gitignored; not stored in the repo)
 ├── models/                    Saved learned mood model (built by the notebook; not committed)
 ├── model_explanation.md       How songs are scored for mood, with the research behind it

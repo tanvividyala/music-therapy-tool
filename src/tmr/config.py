@@ -4,12 +4,12 @@ Mood points are (valence, arousal) on a -1..+1 scale.
 Valence = how pleasant, arousal = how energetic.
 """
 
-# Distress rule (FR-2, UT-1). Question 2 has four 1-10 responses: the stress
-# slider plus three wellbeing sliders (1 = No, 10 = Yes). The crisis screen
+# Distress rule (FR-2, UT-1). Question 2 has three 1-10 responses: the stress
+# slider plus two wellbeing sliders (1 = No, 10 = Yes). The crisis screen
 # shows when their sum reaches DISTRESS_SUM_THRESHOLD or any single response
 # reaches DISTRESS_ITEM_THRESHOLD. Both thresholds are inclusive.
-DISTRESS_SUM_THRESHOLD = 20
-DISTRESS_ITEM_THRESHOLD = 8
+DISTRESS_SUM_THRESHOLD = 21
+DISTRESS_ITEM_THRESHOLD = 9
 
 # Session lengths offered by the questionnaire (minutes) and the allowed
 # error from NFR-5.

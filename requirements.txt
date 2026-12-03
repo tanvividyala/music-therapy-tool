@@ -15,3 +15,5 @@ torch
 scikit-learn
 joblib
 matplotlib
+anthropic          # Claude reads lyrics (src/tmr/llm_lyrics.py)
+pydantic

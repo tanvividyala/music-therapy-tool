@@ -1,33 +1,52 @@
-// FR-3: rule-based mood estimate (mirror of tests/test_mood.py) and playlists
-// built from the user's own Spotify listening.
+// FR-3: learned mood model in the browser (mirror of tests/test_mood_model.py) and
+// playlists built from the user's own Spotify listening.
 import { describe, expect, it } from 'vitest'
 import { ROUTES } from '../config.js'
 import { generatePlaylist, withLyrics } from './api.js'
-import { estimateMood, intensity } from './mood.js'
+import { estimateMood, featureRow, genreBucket, intensity } from './mood.js'
 import { distance, explain, orderPlaylist } from './planner.js'
 
 const QUIET_ACOUSTIC_MINOR = { energy: 0.15, valence: 0.2, acousticness: 0.9, loudness: -22, mode: 0 }
 const LOUD_BRIGHT_MAJOR = { energy: 0.9, valence: 0.85, acousticness: 0.05, loudness: -4, mode: 1 }
 
-describe('estimateMood mirrors src/tmr/mood.py', () => {
-  it('stays in range, loud is more aroused, major is happier, missing features give null', () => {
+// A toy exported model (same shape as catalog.json meta.mood_model): valence
+// follows audio valence plus Claude's lyric valence, arousal follows energy.
+const GENRES = ['rock', 'indie']
+const COLUMNS = Object.keys(featureRow({}, GENRES))
+const weights = (w) => COLUMNS.map((c) => w[c] ?? 0)
+const TOY = {
+  kind: 'ridge', columns: COLUMNS, genres: GENRES,
+  coef: [weights({ audio_valence: 1, llm_valence: 1 }), weights({ audio_energy: 1 })],
+  intercept: [0, 0], raw_mean: [0, 0], raw_std: [1, 1], center: [0, 0], spread: 0.45,
+}
+
+describe('estimateMood mirrors src/tmr/mood_model.py', () => {
+  it('stays in range, follows its inputs, and needs audio features and a model', () => {
     for (const s of [QUIET_ACOUSTIC_MINOR, LOUD_BRIGHT_MAJOR]) {
-      const [v, a] = estimateMood(s)
+      const [v, a] = estimateMood(s, TOY)
       expect(Math.abs(v)).toBeLessThanOrEqual(1)
       expect(Math.abs(a)).toBeLessThanOrEqual(1)
     }
-    expect(estimateMood(LOUD_BRIGHT_MAJOR)[1]).toBeGreaterThan(estimateMood(QUIET_ACOUSTIC_MINOR)[1])
-    expect(estimateMood(LOUD_BRIGHT_MAJOR)[0]).toBeGreaterThan(estimateMood({ ...LOUD_BRIGHT_MAJOR, mode: 0 })[0])
-    expect(estimateMood({ ...LOUD_BRIGHT_MAJOR, lyric_valence: -0.8, lyric_arousal: 0 })[0]).toBeLessThan(estimateMood(LOUD_BRIGHT_MAJOR)[0])
-    expect(estimateMood({ energy: 0.5 })).toBeNull()
+    expect(estimateMood(LOUD_BRIGHT_MAJOR, TOY)[1]).toBeGreaterThan(estimateMood(QUIET_ACOUSTIC_MINOR, TOY)[1])
+    const sad = { ...LOUD_BRIGHT_MAJOR, llm_valence: -0.8, llm_arousal: 0 }
+    expect(estimateMood(sad, TOY)[0]).toBeLessThan(estimateMood(LOUD_BRIGHT_MAJOR, TOY)[0])
+    expect(estimateMood({ energy: 0.5 }, null)).toBeNull()
+    expect(estimateMood({ valence: 0.5 }, TOY)).toBeNull()
   })
 
-  it('matches the Python formula on a worked example', () => {
-    // arousal = 0.6*(2*0.9-1) + 0.25*((-4+12.5)/9) - 0.15*(2*0.05-1)
-    // valence = 0.75*(2*0.85-1) + 0.25*1
-    const [v, a] = estimateMood(LOUD_BRIGHT_MAJOR)
-    expect(a).toBeCloseTo(0.6 * 0.8 + 0.25 * (8.5 / 9) + 0.15 * 0.9, 6)
-    expect(v).toBeCloseTo(0.75 * 0.7 + 0.25, 6)
+  it('matches the Python model on a worked example (same numbers as test_mood_model.py)', () => {
+    const [v, a] = estimateMood(LOUD_BRIGHT_MAJOR, TOY)
+    expect(v).toBeCloseTo(0.85 * 0.45, 6)
+    expect(a).toBeCloseTo(0.9 * 0.45, 6)
+    const [v2] = estimateMood({ ...LOUD_BRIGHT_MAJOR, llm_valence: -0.8, llm_arousal: 0 }, TOY)
+    expect(v2).toBeCloseTo((0.85 - 0.8) * 0.45, 6)
+  })
+
+  it('half-present lyric scores count as missing, and genres bucket like Python', () => {
+    expect(featureRow({ llm_valence: 0.5 }, GENRES).has_llm).toBe(0)
+    expect(genreBucket('Indie Rock', GENRES)).toBe('rock') // most common genre listed first wins
+    expect(genreBucket('', [...GENRES, 'unknown'])).toBe('unknown')
+    expect(genreBucket('k-pop', GENRES)).toBe('other')
   })
 })
 
@@ -41,7 +60,7 @@ function history() {
       const mood = [Math.round(v * 100) / 100, Math.round(a * 100) / 100]
       songs.push({
         song_id: `spotify:t${n}`, spotify_id: `t${n}`, title: `Track ${n}`, artist: 'Someone', genre: 'indie pop',
-        bpm: 80, duration_min: 3.5, lyric_valence: null, instrumental: false, mood: { rules: mood, learned: mood }, source,
+        bpm: 80, duration_min: 3.5, lyric_valence: null, instrumental: false, mood, valence: mood[0], arousal: mood[1], source,
       })
       n++
     }
@@ -76,7 +95,7 @@ describe('FR-3 playlists from the user\'s listening', () => {
   })
 
   it('soft picks quieter songs than loud (texture tag)', async () => {
-    const tagged = history().map((s) => ({ ...s, intensity: s.mood.rules[1] }))
+    const tagged = history().map((s) => ({ ...s, intensity: s.arousal }))
     const run = (loudness) => generatePlaylist({ ...calm(''), texture: { lyrics: '', loudness, familiarity: '' } }, { personal: tagged })
     const avg = (p) => p.reduce((s, t) => s + intensity(t), 0) / p.length
     const soft = await run('soft')
@@ -86,11 +105,17 @@ describe('FR-3 playlists from the user\'s listening', () => {
   })
 
   it('live lyric scores reshape mood and drop self-harm themes', () => {
-    const song = { spotify_id: 'a', source: 'top', features: LOUD_BRIGHT_MAJOR, mood: { rules: estimateMood(LOUD_BRIGHT_MAJOR) } }
-    const [sad] = withLyrics([song], { a: { status: 'scored', lyric_valence: -0.8, lyric_arousal: 0, flags: '' } })
-    expect(sad.mood.rules[0]).toBeLessThan(song.mood.rules[0])
-    expect(sad.lyric_valence).toBe(-0.8)
-    expect(withLyrics([song], { a: { status: 'scored', lyric_valence: 0, lyric_arousal: 0, flags: 'self_harm' } })).toEqual([])
+    const mood = estimateMood(LOUD_BRIGHT_MAJOR, TOY)
+    const song = { spotify_id: 'a', source: 'top', genre: 'indie', features: LOUD_BRIGHT_MAJOR, mood, valence: mood[0], arousal: mood[1] }
+    const scored = { status: 'scored', lyric_valence: -0.6, lyric_arousal: -0.2, llm_valence: -0.8, llm_arousal: -0.3, lyric_theme: 'missing someone', mood_tags: ['lonely', 'wistful'], flags: '' }
+    const [sad] = withLyrics([song], { a: scored }, TOY)
+    expect(sad.valence).toBeLessThan(song.valence)
+    expect(sad.mood).toEqual([sad.valence, sad.arousal])
+    expect([sad.lyric_valence, sad.llm_valence, sad.lyric_theme]).toEqual([-0.6, -0.8, 'missing someone'])
+    expect(sad.mood_tags).toEqual(['lonely', 'wistful'])
+    const [noModel] = withLyrics([song], { a: scored }, null) // mock catalog: lyrics kept, mood unchanged
+    expect(noModel.valence).toBe(song.valence)
+    expect(withLyrics([song], { a: { ...scored, flags: 'self_harm' } }, TOY)).toEqual([])
   })
 
   it('asks for lyric scores and keeps working when the service is offline', async () => {
@@ -104,8 +129,8 @@ describe('FR-3 playlists from the user\'s listening', () => {
 
   it('keeps searching the user\'s listening until it reaches the goal mood', async () => {
     const all = history()
-    const tense = all.filter((s) => s.mood.rules[1] > 0.2) // can't reach a calm ending
-    const calmOnes = all.filter((s) => s.mood.rules[1] <= 0.2)
+    const tense = all.filter((s) => s.arousal > 0.2) // can't reach a calm ending
+    const calmOnes = all.filter((s) => s.arousal <= 0.2)
     let calls = 0
     const expand = async () => (++calls === 1 ? [] : calls === 2 ? calmOnes : null)
     const res = await generatePlaylist(calm(''), { personal: tense, expand })
@@ -116,7 +141,7 @@ describe('FR-3 playlists from the user\'s listening', () => {
   })
 
   it('fills only small, taste-matched gaps when the user\'s music runs out', async () => {
-    const tense = history().filter((s) => s.mood.rules[1] > 0.2)
+    const tense = history().filter((s) => s.arousal > 0.2)
     const res = await generatePlaylist(calm(''), { personal: tense, expand: async () => null, taste: { artists: [], genres: ['indie pop'] } })
     expect(res.search.covered).toBe(false)
     expect(res.search.filled).toBeGreaterThan(0)
@@ -176,6 +201,12 @@ describe('FR-3 playlists from the user\'s listening', () => {
     expect(text).toMatch(/slow \(68 BPM\), low-energy, acoustic, quiet song with sad lyrics from your top tracks/)
     const catalogSong = { bpm: 120, valence: 0.5, arousal: 0.6, lyric_valence: null }
     expect(explain(catalogSong, 'settle', [0, 0], [0.5, 0.5])).toMatch(/high-energy, bright-sounding instrumental/)
+    // Claude's reading wins over the classifier's; the lyric part stays short (no theme).
+    const ironic = { bpm: 120, valence: 0.2, arousal: 0.5, lyric_valence: 0.6, llm_valence: -0.6, lyric_theme: 'a breakup' }
+    expect(explain(ironic, 'shift', [0, 0], [0.5, 0.5])).toMatch(/with sad lyrics that/)
+    // Mood tags are shown as pills above the explanation, not repeated in it.
+    const tagged = { ...quietSad, mood_tags: ['melancholy', 'dreamy', 'calm'] }
+    expect(explain(tagged, 'match', [-0.5, -0.5], [0.4, -0.4])).not.toMatch(/melancholy/)
   })
 
   it('explanations say why a personal song was picked', () => {

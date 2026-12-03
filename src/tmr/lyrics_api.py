@@ -4,12 +4,26 @@ Run from the repo root, next to the Vite dev server:
 
     PYTHONPATH=src python3 -m tmr.lyrics_api
 
-POST /lyric-scores  {"tracks": [{"spotify_id", "title", "artist"}, ...]}  (max 40)
- -> {"scores": {spotify_id: {"status", "lyric_valence"?, "lyric_arousal"?, "flags"?}}}
-GET  /health        -> {"ok": true, "genius": bool}
+POST /lyric-scores  {"tracks": [{"spotify_id", "title", "artist", "audio"?}, ...]}  (max 40)
+ -> {"scores": {spotify_id: {"status", "lyric_valence"?, "lyric_arousal"?, "emotions"?,
+                             "llm_valence"?, "llm_arousal"?, "lyric_theme"?, "mood_tags"?, "flags"?}}}
+audio: the track's ReccoBeats features and bpm, used only for Claude's mood tags.
+GET  /health        -> {"ok": true, "genius": bool, "llm": bool, "llm_available": bool}
+
+If ANTHROPIC_API_KEY is set in .env, Claude also reads each lyric
+(tmr.llm_lyrics) and, at the same time, tags how the song feels from its lyrics
+and audio (tmr.llm_tags; the top 3 tags go into the song's explanation).
+Without it, songs get the emotion classifier's scores only.
+
+If Claude stops answering (out of credits, bad key, rate limited), a circuit
+breaker (tmr.llm_lyrics.ClaudeBreaker) switches it off for a while instead of
+failing on every song. Songs scored meanwhile are marked llm_missing, and the
+app scores them with the ridge model trained without Claude's inputs. They are
+re-scored with Claude once it is back.
 
 Lyric text is fetched from Genius, scored in memory and dropped: it is never
-written to disk, logged or sent back (spec section 5). Only the derived scores
+written to disk, logged or sent back (spec section 5). It is sent to the Claude
+API for scoring, without the title or artist. Only the derived scores
 are cached, in data/raw/live_lyric_scores.json (gitignored), so repeat
 requests are instant. The Genius token stays on this server, never in the browser.
 """
@@ -23,7 +37,9 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from tmr.lyrics import EMOTION_MODEL, score_song
+from tmr.llm_lyrics import ClaudeBreaker, make_client, score_lyrics_llm
+from tmr.llm_tags import tag_song, top_tags
+from tmr.lyrics import EMOTION_MODEL, looks_english, score_song
 
 ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(ROOT / ".env")
@@ -34,8 +50,9 @@ ALLOWED_ORIGINS = set(filter(None, os.environ.get(
     "http://127.0.0.1:5173,https://tanvividyala.github.io",
 ).split(",")))
 MAX_TRACKS = 40
-WORKERS = 6
-CACHE_PATH = ROOT / "data" / "raw" / "live_lyric_scores.json"
+WORKERS = 10  # each song now also waits on a Claude call (a few seconds), so run more at once
+# v3: entries also carry emotion probabilities, Claude's scores and mood tags.
+CACHE_PATH = ROOT / "data" / "raw" / "live_lyric_scores_v3.json"
 
 _cache_lock = threading.Lock()
 _model_lock = threading.Lock()
@@ -43,11 +60,15 @@ _cache = json.loads(CACHE_PATH.read_text()) if CACHE_PATH.exists() else {}
 _genius = None
 _classifier = None
 _is_english = None
+_llm = None
+_breaker = ClaudeBreaker(cooldown=float(os.environ.get("MUISO_LLM_COOLDOWN", "900")))
+AUDIO_KEYS = {"bpm", "energy", "valence", "danceability", "acousticness", "instrumentalness",
+              "speechiness", "loudness", "mode"}
 
 
 def _setup():
-    """Load Genius, the emotion classifier and language detection once."""
-    global _genius, _classifier, _is_english
+    """Load Genius, the emotion classifier, language detection and Claude once."""
+    global _genius, _classifier, _is_english, _llm
     token = os.environ.get("GENIUS_ACCESS_TOKEN")
     if not token:
         raise SystemExit("GENIUS_ACCESS_TOKEN is not set in .env")
@@ -61,13 +82,24 @@ def _setup():
     _genius.verbose = False
     _classifier = pipeline("text-classification", model=EMOTION_MODEL, top_k=None, truncation=True)
 
-    def is_english(text):
-        try:
-            return detect(text) == "en"
-        except Exception:
-            return False
+    _is_english = lambda text: looks_english(text, detect)  # noqa: E731
 
-    _is_english = is_english
+    client = make_client()
+    if client is not None:
+        def llm(text, audio):
+            # Lyric scores and mood tags are two independent calls: run them together.
+            with ThreadPoolExecutor(2) as pool:
+                scores = pool.submit(_breaker.call, score_lyrics_llm, client, text)
+                tags = pool.submit(_breaker.call, tag_song, client, text, audio)
+                out = scores.result()
+                try:
+                    tag_list = tags.result()
+                except Exception:
+                    tag_list = None   # tags are only for the explanation
+            if out and tag_list:
+                out = {**out, "mood_tags": top_tags(tag_list)}
+            return out
+        _llm = llm
 
 
 def _classify(chunk_list):
@@ -76,13 +108,22 @@ def _classify(chunk_list):
     return [{d["label"]: d["score"] for d in out} for out in outs]
 
 
+def _audio(track):
+    """Only known numeric audio features from the request."""
+    audio = track.get("audio") if isinstance(track.get("audio"), dict) else {}
+    return {k: float(v) for k, v in audio.items() if k in AUDIO_KEYS and isinstance(v, (int, float))}
+
+
 def _score_one(track):
     sid = track["spotify_id"]
     with _cache_lock:
-        if sid in _cache:
-            return sid, _cache[sid]
+        hit = _cache.get(sid)
+    # A song scored while Claude was down is redone once Claude is back.
+    if hit is not None and not (hit.get("llm_missing") and _llm and _breaker.available):
+        return sid, hit
     try:
-        result = score_song(_genius, _classify, track["title"], track["artist"], _is_english)
+        llm = (lambda text: _llm(text, _audio(track))) if _llm else None
+        result = score_song(_genius, _classify, track["title"], track["artist"], _is_english, llm=llm)
     except Exception:
         return sid, {"status": "error"}  # not cached: worth retrying later
     with _cache_lock:
@@ -129,7 +170,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            return self._json(200, {"ok": True, "genius": _genius is not None})
+            return self._json(200, {"ok": True, "genius": _genius is not None, "llm": _llm is not None,
+                                     "llm_available": _llm is not None and _breaker.available})
         self._json(404, {"error": "not found"})
 
     def do_POST(self):
@@ -143,17 +185,23 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
         except (ValueError, json.JSONDecodeError):
             return self._json(400, {"error": "expected {\"tracks\": [...]}"})
-        self._json(200, {"scores": score_tracks(tracks)})
+        scores = score_tracks(tracks)
+        counts = {}
+        for v in scores.values():
+            counts[v.get("status")] = counts.get(v.get("status"), 0) + 1
+        print("lyric scores:", counts, flush=True)
+        self._json(200, {"scores": scores})
 
     def log_message(self, fmt, *args):
         # Request line only (method, path, status). Never bodies.
-        print(f"{self.address_string()} {fmt % args}")
+        print(f"{self.address_string()} {fmt % args}", flush=True)
 
 
 def main():
     print("Loading Genius client and emotion model (first run downloads ~330 MB)…")
     _setup()
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    print("Claude lyric scoring:", "on" if _llm else "off (no ANTHROPIC_API_KEY)")
     print(f"Muiso lyric scores on http://127.0.0.1:{PORT}  (allowed: {', '.join(sorted(ALLOWED_ORIGINS))})")
     server.serve_forever()
 

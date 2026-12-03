@@ -2,10 +2,10 @@
 // browser on the exported catalog (or the mock catalog as a fallback). Later,
 // swap the body for a fetch() to a Python backend and keep the same return shape.
 import { LENGTH_TOLERANCE_MIN, ROUTES } from '../config.js'
-import { loadCatalog, withMoodModel } from './catalog.js'
+import { loadCatalog, withMood } from './catalog.js'
 import { orderPlaylist } from './planner.js'
 import { calmScore, genreMatch } from './scoring.js'
-import { estimateMood, intensity } from './mood.js'
+import { chooseModel, estimateMood, intensity } from './mood.js'
 
 // Distance from a song to the straight segment start -> goal in mood space.
 function distToSegment(song, a, b) {
@@ -107,17 +107,17 @@ function blendPool(tiers, catalogAll, start, goal, length, tol, taste) {
 
 /**
  * FR-3 / NFR-1 / NFR-5. answers = { mood: [v, a], goal, length, texture, genres }
- * options.model = 'rules' | 'learned': which mood estimate to order songs by.
  * options.personal = songs from the user's Spotify listening (spotify.tasteExplorer).
  * options.rand = random source (e.g. Math.random) for variety between sessions; null = deterministic.
  * options.recent = song_ids from the user's recent sessions, picked less often.
- * Returns { playlist, start, goal, elapsedMs, model, catalogSource, catalogSize, personalSize }.
+ * options.onStage(stage) = progress for the load screen: 'lyrics', then 'ordering'.
+ * Returns { playlist, start, goal, elapsedMs, catalogSource, catalogSize, personalSize, ... }.
  */
-export async function generatePlaylist(answers, { model = 'rules', personal = [], scoreLyrics = null, expand = null, taste = null, budgetMs = 35000, rand = null, recent = [] } = {}) {
+export async function generatePlaylist(answers, { personal = [], scoreLyrics = null, expand = null, taste = null, budgetMs = 35000, rand = null, recent = [], onStage = () => {} } = {}) {
   const t0 = performance.now()
   let lyrics = { asked: 0, scored: 0, offline: false }
   const vary = { rand, recent: new Set(recent) }
-  let first = await buildPlaylist(answers, model, personal, taste, vary)
+  let first = await buildPlaylist(answers, personal, taste, vary)
 
   // Keep searching the user's listening until their songs cover the path, or
   // there is nothing left to search, or the time budget (NFR-1) runs out.
@@ -128,7 +128,7 @@ export async function generatePlaylist(answers, { model = 'rules', personal = []
     rounds++
     if (!added.length) continue
     personal = [...personal, ...added]
-    first = await buildPlaylist(answers, model, personal, taste, vary)
+    first = await buildPlaylist(answers, personal, taste, vary)
   }
 
   // FR-3 live lyrics: score the user's songs nearest the path, fold the scores
@@ -139,47 +139,59 @@ export async function generatePlaylist(answers, { model = 'rules', personal = []
       .sort((a, b) => distToSegment(a, first.start, first.goal) - distToSegment(b, first.start, first.goal))
       .slice(0, 40)
     if (shortlist.length) {
+      onStage('lyrics')
       const scores = await scoreLyrics(shortlist)
       lyrics = { asked: shortlist.length, scored: Object.values(scores).filter((x) => x.status === 'scored').length, offline: Object.keys(scores).length === 0 }
       if (!lyrics.offline) {
-        personal = withLyrics(personal, scores)
-        first = await buildPlaylist(answers, model, personal, taste, vary)
+        personal = withLyrics(personal, scores, first.catalog.meta?.mood_model, first.catalog.meta?.mood_model_no_llm)
+        first = await buildPlaylist(answers, personal, taste, vary)
       }
     }
   }
+  onStage('ordering')
   const { playlist, start, goal, catalog } = first
   return {
     playlist, start, goal, elapsedMs: performance.now() - t0,
-    model, catalogSource: catalog.source, catalogSize: catalog.songs.length, learnedModel: catalog.meta?.learned_model || null,
+    catalogSource: catalog.source, catalogSize: catalog.songs.length, learnedModel: catalog.meta?.learned_model || null,
     personalSize: personal.length, fromYou: playlist.filter((t) => t.source).length, lyrics,
     search: { rounds, covered: first.covered, filled: playlist.filter((t) => t.gapFill).length },
   }
 }
 
-/** Fold live lyric scores into personal songs (rule model) and drop self-harm themes. */
-export function withLyrics(personal, scores) {
+/**
+ * Fold live lyric scores (classifier and Claude) into personal songs, re-run the
+ * mood model on them, and drop self-harm themes. model = catalog meta.mood_model;
+ * without it the lyric fields are kept but the mood is left as it was.
+ * fallback = meta.mood_model_no_llm, used for songs Claude didn't score.
+ */
+export function withLyrics(personal, scores, model, fallback = null) {
   return personal.flatMap((s) => {
     const r = scores[s.spotify_id]
     if (!r) return [s]
     if ((r.flags || '').includes('self_harm')) return []
     if (r.status === 'instrumental') return [{ ...s, instrumental: true, lyricsChecked: true }]
     if (r.status !== 'scored' || !s.features) return [{ ...s, lyricsChecked: true }]
-    const mood = estimateMood({ ...s.features, lyric_valence: r.lyric_valence, lyric_arousal: r.lyric_arousal }) || s.mood.rules
-    return [{
-      ...s, lyric_valence: r.lyric_valence, lyric_arousal: r.lyric_arousal, flags: r.flags,
-      instrumental: false, lyricsChecked: true, mood: { rules: mood, learned: mood },
-    }]
+    const lyric = {
+      lyric_valence: r.lyric_valence, lyric_arousal: r.lyric_arousal, emotions: r.emotions,
+      llm_valence: r.llm_valence, llm_arousal: r.llm_arousal,
+    }
+    const input = { ...s.features, genre: s.genre, ...lyric }
+    const mood = estimateMood(input, chooseModel(input, model, fallback)) || s.mood
+    return [withMood({
+      ...s, ...lyric, lyric_theme: r.lyric_theme || null, mood_tags: r.mood_tags || null, flags: r.flags,
+      instrumental: false, lyricsChecked: true, mood,
+    })]
   })
 }
 
-async function buildPlaylist(answers, model, personal, taste, { rand = null, recent = new Set() } = {}) {
+async function buildPlaylist(answers, personal, taste, { rand = null, recent = new Set() } = {}) {
   const route = ROUTES[answers.goal]
   const start = answers.mood // iso principle: start where the user actually is
   const goal = route.end
   const length = answers.length
 
   const catalog = await loadCatalog()
-  const songs = withMoodModel(catalog.songs, model)
+  const songs = catalog.songs
 
   // BPM is a hard filter (spec section 5).
   let pool = songs.filter((s) => route.maxBpm == null || s.bpm <= route.maxBpm)
@@ -207,7 +219,7 @@ async function buildPlaylist(answers, model, personal, taste, { rand = null, rec
 
   // The user's own songs lead (FR-3: familiar music, their genres); the
   // catalog fills in. Same BPM hard filter and lyrics/instrumental choice.
-  const mine = withMoodModel(personal, model).filter((s) => route.maxBpm == null || s.bpm <= route.maxBpm)
+  const mine = personal.map(withMood).filter((s) => route.maxBpm == null || s.bpm <= route.maxBpm)
   const mineTextured = tex.lyrics === 'instrumental' || tex.lyrics === 'lyrics'
     ? mine.filter((s) => s.instrumental === (tex.lyrics === 'instrumental'))
     : mine

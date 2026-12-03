@@ -9,15 +9,15 @@ import { calmScore } from './scoring.js'
 
 describe('UT-1 distress detection (FR-2)', () => {
   it('returns True, False, True for the three test inputs', () => {
-    expect(isDistress({ stress: 5, wellbeing: [5, 5, 5] })).toBe(true) // sum 20
-    expect(isDistress({ stress: 5, wellbeing: [4, 4, 4] })).toBe(false) // sum 17
-    expect(isDistress({ stress: 2, wellbeing: [1, 8, 1] })).toBe(true) // one item at 8
+    expect(isDistress({ stress: 7, wellbeing: [7, 7] })).toBe(true) // sum 21
+    expect(isDistress({ stress: 5, wellbeing: [5, 5] })).toBe(false) // sum 15 (defaults)
+    expect(isDistress({ stress: 2, wellbeing: [1, 9] })).toBe(true) // one item at 9
   })
 
   it('uses inclusive thresholds and counts stress as a response', () => {
-    expect(isDistress({ stress: 7, wellbeing: [7, 4, 1] })).toBe(false) // sum 19
-    expect(isDistress({ stress: 8, wellbeing: [1, 1, 1] })).toBe(true)
-    expect(isDistress({ stress: 7, wellbeing: [1, 1, 1] })).toBe(false)
+    expect(isDistress({ stress: 8, wellbeing: [8, 4] })).toBe(false) // sum 20
+    expect(isDistress({ stress: 9, wellbeing: [1, 1] })).toBe(true)
+    expect(isDistress({ stress: 8, wellbeing: [1, 1] })).toBe(false)
   })
 })
 
@@ -76,16 +76,14 @@ describe('generatePlaylist on the mock catalog (FR-3, NFR-1, NFR-5)', () => {
   }
 })
 
-describe('mood model toggle (temporary)', () => {
-  it('withMoodModel swaps valence/arousal and leaves the input unchanged', async () => {
-    const { withMoodModel } = await import('./catalog.js')
-    const songs = [{ song_id: 1, valence: 0, arousal: 0, mood: { rules: [0.1, -0.2], learned: [0.5, 0.6] } }, { song_id: 2, valence: 0.3, arousal: 0.4 }]
+describe('catalog mood estimates', () => {
+  it('withMood copies [valence, arousal] onto the song and leaves the input unchanged', async () => {
+    const { withMood } = await import('./catalog.js')
+    const songs = [{ song_id: 1, mood: [0.5, -0.6] }, { song_id: 2, valence: 0.3, arousal: 0.4 }]
     const before = JSON.stringify(songs)
-    const r = withMoodModel(songs, 'rules')
-    const l = withMoodModel(songs, 'learned')
-    expect([r[0].valence, r[0].arousal, r[0].est_arousal]).toEqual([0.1, -0.2, -0.2])
-    expect([l[0].valence, l[0].arousal]).toEqual([0.5, 0.6])
-    expect(r[1]).toEqual(songs[1]) // no mood estimates -> unchanged (mock catalog)
+    const [a, b] = songs.map(withMood)
+    expect([a.valence, a.arousal, a.est_arousal]).toEqual([0.5, -0.6, -0.6])
+    expect(b).toEqual(songs[1]) // no mood estimate -> unchanged (mock catalog)
     expect(JSON.stringify(songs)).toBe(before)
   })
 })

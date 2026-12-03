@@ -1,8 +1,8 @@
 # How Muiso estimates a song's mood
 
-This document explains how Muiso places each song on the mood grid. Sections 1–6 cover how a song's lyrics become two numbers, `lyric_valence` and `lyric_arousal`, and which research each step is based on. Section 7 compares the two mood models that combine lyrics with audio features, and describes the next step: checking them by hand. It traces to FR-3 (score songs on calming lyrics, BPM and genre) and the Data Models section of the spec.
+This document explains how Muiso places each song on the mood grid. Sections 1–5 cover how a song's lyrics become two numbers, `lyric_valence` and `lyric_arousal`, and which research each step is based on. Section 6 covers a second reading of the lyrics by Claude. Section 7 describes the learned mood model that combines all of this with audio features and genre, and section 8 how to check it by hand. It traces to FR-3 (score songs on calming lyrics, BPM and genre) and the Data Models section of the spec.
 
-The code lives in [`notebooks/01_build_catalog.ipynb`](notebooks/01_build_catalog.ipynb) (sections 3 and 4) and [`src/tmr/mood.py`](src/tmr/mood.py).
+The code lives in [`notebooks/01_build_catalog.ipynb`](notebooks/01_build_catalog.ipynb) (sections 3–5), [`src/tmr/llm_lyrics.py`](src/tmr/llm_lyrics.py), [`src/tmr/mood_model.py`](src/tmr/mood_model.py) and its browser copy [`frontend/src/logic/mood.js`](frontend/src/logic/mood.js).
 
 **Valence** is how pleasant a feeling is, and **arousal** is how energetic it is. Both run from -1 to +1, the same scale as the mood grid in the questionnaire.
 
@@ -74,96 +74,87 @@ A poor coordinate choice isn't fatal. The learned model in the notebook also rec
 
 ## 5. Theme flags
 
-A short keyword list sets `flags` to `self_harm` and/or `substance` (for example "kill myself" or "overdose"). Only the flag names are stored, never the matched words. *Design choice*: this is deliberately crude and easy to audit. It will miss metaphors and can misfire on songs that discourage these behaviours. It's a candidate for replacement before flags are used to filter playlists.
+A short keyword list sets `flags` to `self_harm` and/or `substance` (for example "kill myself" or "overdose"). Only the flag names are stored, never the matched words. *Design choice*: this is deliberately crude and easy to audit. It will miss metaphors and can misfire on songs that discourage these behaviours. Claude also sets the same two flags (section 6), and a song is flagged if either one flags it.
 
-## 6. How lyric scores are used
+## 6. Claude's reading of the lyrics
 
-Lyric scores are one input among several. They never decide a song's mood on their own.
+The emotion classifier reads lyrics like tweets, so it misses irony, metaphor and storytelling (section 3). As a second opinion, Claude (Anthropic's model, `claude-haiku-5-5` by default) reads the whole cleaned lyric and returns:
 
-**In the mood estimate** (`tmr.mood.estimate_mood`, which fills `est_valence` and `est_arousal`):
+- `llm_valence` and `llm_arousal`, each from -1 to +1, using the same anchors as the mood grid (for example -0.5 valence is "sad, bitter, anxious" and -0.5 arousal is "calm, wistful, tender");
+- `lyric_theme`, what the song is about in at most 8 of Claude's own words, such as "lingering grief after a partner leaves". It's stored but not shown, to keep explanations short;
+- `self_harm` and `substance` flags.
 
-```
-est_valence = 0.70 × (audio-based valence) + 0.30 × lyric_valence
-est_arousal = 0.85 × (audio-based arousal) + 0.15 × lyric_arousal
-```
+Design choices:
+- **Only the lyric is sent, never the title or artist.** Otherwise Claude might recall what it knows about a famous song, and MuSe's labels come from the same web tags, which would make Claude look more accurate than it is.
+- **No lyric text comes back.** The reply is a fixed JSON shape. A theme that repeats 4 or more consecutive words of the lyric is dropped, and themes are capped at 60 characters.
+- **Scores are cached** in `data/raw/llm_lyric_scores.json`, keyed by model and prompt version, so re-running the notebook costs nothing. Scoring the full catalog with Haiku costs about 25 cents. Set `MUISO_LLM_MODEL` to use a different model. Without `ANTHROPIC_API_KEY` the step is skipped and the model runs on the classifier alone.
+- **If Claude declines** a lyric (some are violent or explicit), the API retries on a fallback model. If that fails too, the song keeps only the classifier's scores.
 
-Instrumentals use the audio-based part alone.
+In the current run Claude scored all 792 English lyrics with no refusals. It agrees only moderately with the classifier (rank correlation 0.46 for valence, 0.40 for arousal), which is expected: they read lyrics differently. Section 7 shows which reading helps more.
 
-Why lyrics get **less than half** the weight, and **more for valence than arousal**:
-- **Melody dominates, but lyrics matter.** Ali & Peynircioğlu (2006) found that melodies affected perceived emotion more than lyrics in every condition, but lyrics still changed the result. So lyrics get a minority share. *Based on research*: lyrics counting for less than the music. *Design choice*: the exact 30% and 15%.
-- **Audio already captures arousal well.** Spotify-style "energy" tracks listener arousal ratings strongly, and audio valence tracks valence only moderately (Validating Spotify's audio features, PsyArXiv preprint). Energy was also the strongest arousal predictor in a study combining audio features and lyrics (arXiv 2302.13321). Valence is where audio falls short, so that's where lyrics get more weight.
-- **Lyrics carry mood information that audio misses.** Hu & Downie (2010) found lyric features beat audio features for some mood categories, and combining both worked best, using mood labels from Last.fm tags like MuSe's.
+## 7. The mood model
+
+`est_valence` and `est_arousal` come from a **ridge regression** trained to predict MuSe's valence and arousal labels (notebook section 5). There's one model, and the earlier hand-weighted rules formula has been removed.
+
+**Inputs**, all of which exist for any song, so the same model can score songs from a user's Spotify listening:
+
+| Group | Inputs |
+|---|---|
+| Audio (ReccoBeats) | energy, valence, danceability, acousticness, instrumentalness, loudness, speechiness, major/minor mode |
+| Lyrics, classifier | `lyric_valence`, `lyric_arousal`, the 7 emotion probabilities |
+| Lyrics, Claude | `llm_valence`, `llm_arousal` |
+| Genre | one indicator per common genre, plus "other" |
+
+A missing group is filled with zeros, plus a `has_audio`, `has_lyrics` or `has_llm` indicator, so instrumentals and songs without lyrics are still scored. **BPM is not an input.** The spec says BPM counts once, and it already counts through the calm score and the BPM filter.
+
+**Why ridge.** It was compared against a predict-the-average baseline and gradient boosting on 20% of songs held out from training (1,219 songs, 792 with lyrics):
+
+| Model | Arousal rank corr. | Valence rank corr. | Arousal R² | Valence R² |
+|---|---|---|---|---|
+| Predict-the-average baseline | – | – | 0.00 | 0.00 |
+| Gradient boosting | 0.25 | 0.31 | 0.02 | 0.07 |
+| Ridge without Claude's scores | 0.30 | 0.38 | 0.07 | 0.13 |
+| **Ridge (shipped)** | **0.35** | **0.45** | **0.09** | **0.16** |
+
+Ridge does best on every measure. Claude's scores raise rank correlation by about 0.05 for arousal and 0.07 for valence. Among the strongest standardized weights in the valence model are audio loudness, Claude's valence and audio energy, while Claude's arousal and audio energy are among the strongest in the arousal model. The model still explains only a small share of MuSe's variation, partly because MuSe is noisy (section 9).
+
+Ridge also has a practical advantage: it's a linear formula. The notebook exports its coefficients to `catalog.json` (`meta.mood_model`), and `frontend/src/logic/mood.js` applies them in the browser, so a user's own songs are scored with exactly the same model as the catalog. A test checks that the exported numbers reproduce the fitted model.
+
+**Catalog estimates are out-of-fold.** Each catalog song is scored by a model trained on the other 80% of songs (5-fold cross-validation), so no song is scored by a model that saw its own label.
+
+**Stretching to the grid.** Raw predictions cluster near the middle of the grid and would never reach route endpoints such as Sleep's arousal of -0.8. They are stretched linearly so their standard deviation is 0.45 around MuSe's mean, then clipped to [-1, 1]. The stretch keeps their ordering.
+
+**Tried and not used: Claude's tags scored the MuSe way** (notebook section 4c). Claude got each song's lyrics and audio features (no title or artist) and gave 5–10 weighted mood tags, as Last.fm listeners would. MuSe's own method then turned them into valence, arousal and dominance: look each tag up in the Warriner et al. (2013) word list and take the weighted average. Haiku tagged 1,218 songs, and 97% of its tags were in the word list. On the same held-out songs:
+
+| Method | Arousal rank corr. | Valence rank corr. |
+|---|---|---|
+| Claude tags, MuSe's averaging (no training) | 0.30 | 0.32 |
+| Ridge (shipped) | 0.35 | 0.45 |
+| Ridge plus the tag scores as extra inputs | 0.36 | 0.44 |
+
+On their own, the tags are clearly weaker than the shipped model, and as extra inputs they add nothing beyond noise. The likely reason is the word-list step: each word was rated on its own, with no music, so squeezing Claude's judgment of a whole song into a few words and averaging them loses information that Claude's direct scores keep. The tags are still readable, so the top three (`mood_tags`) are shown as small labels above each song's explanation, for example `melancholy` `dreamy` `lonely`. The live service asks for them in the same step as the lyric scores.
 
 **In the calm score** (`tmr.scoring.calm_score`): `0.3 × lyric_valence` is one of three terms, alongside arousal and tempo. More positive lyrics are treated as more calming. Instrumentals skip this term.
 
-**In the learned comparison model** (notebook section 5): lyric valence, lyric arousal, the 7 emotion probabilities and a "has lyrics" indicator are all inputs.
+## 8. Next step: check the model by hand
 
-### Worked example: a fast song with sad lyrics
+MuSe records how Last.fm users *tag* songs, not how songs affect listeners, so a model can match MuSe better and still order a playlist worse. A listening check:
 
-A fast, loud song (energy 0.85, -5 dB, not acoustic) with fully sad lyrics (valence -0.7, arousal -0.4):
-
-| Version | est_valence | est_arousal |
-|---|---|---|
-| Sounds upbeat (major key, audio valence 0.8), no lyrics | +0.70 | +0.76 |
-| Same, with sad lyrics | **+0.28** | **+0.59** |
-| Sounds dark (minor key, audio valence 0.25), sad lyrics | **-0.65** | **+0.59** |
-
-The sad lyrics pull the upbeat-sounding song from clearly happy to mildly positive, but the sound still wins.
-
-## 7. Two contrasting mood models
-
-Muiso has two ways to turn a song's inputs into `est_valence` and `est_arousal`. Both use only inputs that exist for any song: ReccoBeats audio features, Genius lyric scores and genre. Neither uses MuSe at run time, so either can score songs from a user's listening history.
-
-| | **Rules** (`src/tmr/mood.py`) | **Learned** (notebook section 5) |
-|---|---|---|
-| What it is | A fixed weighted formula (section 6) | A gradient-boosting model (`HistGradientBoostingRegressor`), chosen over ridge regression and a predict-the-average baseline |
-| Where its patterns come from | Directions from music-psychology research; weights are our choices | Learned from MuSe's valence and arousal labels |
-| Inputs | Energy, loudness, acousticness, audio valence, major/minor mode, lyric valence and arousal | The same, plus danceability, instrumentalness, speechiness, BPM, the 7 lyric emotion probabilities and genre |
-| Role of MuSe | Only to *check* agreement | The training target, which the model learns to predict |
-| Strengths | Every score can be explained; based on published findings; behaves the same on any song; BPM counted only once | Agrees more closely with MuSe; picks up genre and combinations of features the rules can't |
-| Weaknesses | Hand-picked weights; ignores genre | Hard to explain; inherits MuSe's biases (Last.fm tags, popular Western music); relies on genre, which may not transfer from MuSe's genre names to Spotify's; uses BPM, so BPM counts twice once it reaches the calm score |
-
-**How they compare so far.** Agreement with MuSe on held-out songs (20% of each run):
-
-| Model | Arousal rank correlation | Valence rank correlation | Arousal R² | Valence R² |
-|---|---|---|---|---|
-| *Run 1: 3,196 songs, no lyrics (Genius token not set yet)* | | | | |
-| Predict-the-average baseline | – | – | 0.00 | 0.00 |
-| Rules | 0.26 | 0.19 | – | – |
-| Learned (gradient boosting, the best then) | 0.34 | 0.27 | 0.11 | 0.06 |
-| *Run 2: 1,219 songs, 792 with lyric scores* | | | | |
-| Predict-the-average baseline | – | – | 0.00 | 0.00 |
-| Rules | 0.25 | **0.29** | – | – |
-| Learned (ridge regression, the best now) | 0.31 | **0.37** | 0.07 | 0.13 |
-
-Adding lyrics raised valence agreement for both models, which is where audio alone falls short. The runs use different samples, so the change is indicative, not exact. The learned model still agrees more with MuSe, but by less than the 0.10 bar below, and both explain only a small share of MuSe's variation. The rules have no R² listed because they aren't on MuSe's scale (they use the full mood grid, while most MuSe scores sit near the middle), so only their ranking is comparable. The rules are the default (`MOOD_METHOD = "rules"` in the notebook).
-
-For the app, the learned model's estimates are stretched linearly to the same spread as the rules'. Otherwise they would cluster near the middle of the grid and never reach route endpoints such as Sleep's arousal of -0.8. The stretch keeps their ordering. The notebook would only switch to the learned model if it were clearly better: at least 0.10 higher mean rank correlation and a mean R² of at least 0.2.
-
-**Why MuSe can't settle the choice alone.** MuSe records how Last.fm users *tag* songs, not how songs affect listeners, and many songs have only a few tags. A model can match MuSe better and still order a playlist worse. So the next step is a human check.
-
-### Next step: check both models by hand
-
-The web app has a **temporary Rules / Learned toggle** in its top-right corner. Each catalog song carries both estimates (`frontend/public/catalog.json`; the learned estimates are out-of-fold, so no song is scored by a model that saw its own label), and the toggle chooses which one orders the playlist. The playlist screen names the model used, and each saved session records it as `mood_model`.
-
-The manual check:
-
-1. **Same inputs, both models.** For each goal (Calm, Focus, Sleep, Uplift, Release), submit the same questionnaire answers twice, once per model. Use the goal's typical start mood from the Routes table and a 30-minute session.
-2. **Listen to the endpoints first.** The first and last 2–3 tracks set where the route starts and ends, so they matter most. Does the first track match the starting mood, and does the last one match the goal?
+1. **One playlist per goal.** For each goal (Calm, Focus, Sleep, Uplift, Release), submit the goal's typical start mood from the Routes table with a 30-minute session.
+2. **Listen to the endpoints first.** Does the first track match the starting mood, and does the last one match the goal?
 3. **Judge the path.** Does the playlist move steadily from start to goal (the iso principle), or does it jump around?
-4. **Record each judgment** in a simple sheet: goal, model, tracks that felt misplaced, and an overall rating from 1 to 5. Ideally two or more teammates rate on their own, without seeing the other's ratings.
-5. **Look at disagreements.** List songs whose two estimates are far apart on the mood grid and listen to a sample. Whichever model places them better is evidence for that model. These songs are also candidates for the planned disagreement flag, which would keep uncertain songs out of the first and last positions.
-6. **Optional outside check.** Moodify's 1,200 playlist-labeled songs (sad, happy, energetic, calm) give a second set of labels besides MuSe. Do "calm" songs get lower arousal than "energetic" ones, and "sad" songs lower valence than "happy" ones, under each model?
+4. **Read the tags.** Do each song's mood tags match how it feels?
+5. **Record each judgment** in a simple sheet: goal, tracks that felt misplaced, and an overall rating from 1 to 5. Ideally two or more teammates rate on their own.
+6. **Optional outside check.** Moodify's 1,200 playlist-labeled songs (sad, happy, energetic, calm) give a second set of labels besides MuSe.
 
-**Deciding.** Keep the rules unless the learned model is clearly preferred in the listening check, not just closer to MuSe. Then remove the toggle before the pilot (FR-6), so testers can't see or change it. The pilot comparing ordered and shuffled playlists remains the real test of whether the ordering helps.
+## 9. Known limitations and open decisions
 
-## 8. Known limitations and open decisions
-
-- **Lyrics may deserve more weight when they're sad.** Ali & Peynircioğlu (2006) also found that lyrics *strengthened* sad and angry emotions but *weakened* happy and calm ones. Muiso currently weights positive and negative lyrics equally. Giving negative lyrics more weight is a one-line change in `src/tmr/mood.py`. A 2024 replication (Ma et al., *Musicae Scientiae*) retested this, and its results are worth checking before deciding.
-- **The classifier wasn't trained on lyrics** (section 3), so irony, metaphor and storytelling may be misread. A happy-sounding breakup song can read as "joy".
-- **Sadness is mapped to low arousal**, so sad lyrics always pull arousal down slightly. That fits wistful songs but not anguished or furious ones. Lyrics that read as anger push arousal up instead.
-- **Genius coverage is uneven.** Niche, older and non-English songs are found less often, and their estimates rely on audio alone.
-- **MuSe is the only check.** MuSe labels describe how Last.fm users tag songs, not how songs affect listeners (Akiki & Burghardt, 2021). The pilot comparing ordered and shuffled playlists (FR-6) is the real test.
+- **Lyrics may deserve more weight when they're sad.** Ali & Peynircioğlu (2006) found that lyrics *strengthened* sad and angry emotions but *weakened* happy and calm ones. The linear model can't weight negative lyrics differently from positive ones. A 2024 replication (Ma et al., *Musicae Scientiae*) is worth checking first.
+- **The classifier wasn't trained on lyrics** (section 3). Claude's reading (section 6) covers some of this, but Claude's scores aren't validated against human ratings of lyrics either.
+- **Sadness is mapped to low arousal** in the classifier's coordinates, so sad lyrics pull its arousal down. That fits wistful songs but not anguished ones. Claude rates arousal directly.
+- **Genius coverage is uneven.** Niche, older and non-English songs are found less often, and their estimates rely on audio and genre alone.
+- **Genre names may not transfer** from MuSe's genre tags to Spotify's.
+- **MuSe is the only check.** MuSe labels describe how Last.fm users tag songs, not how songs affect listeners (Akiki & Burghardt, 2021), and they skew toward popular Western music.
 
 ---
 

@@ -44,11 +44,14 @@ export function traits(song) {
   return out.slice(0, 3)
 }
 
+// Lyric mood from Claude's reading when we have it (it understands irony and
+// storytelling), else the emotion classifier. Kept to a few words: the song's
+// mood tags, shown above the explanation, say the rest.
 function lyricPhrase(song) {
-  if (song.lyric_valence == null) return ''
-  if (song.lyric_valence < -0.3) return ' with sad lyrics'
-  if (song.lyric_valence > 0.3) return ' with hopeful lyrics'
-  return ' with neutral lyrics'
+  const v = song.llm_valence ?? song.lyric_valence
+  if (v == null) return ''
+  const tone = v < -0.3 ? 'sad' : v > 0.3 ? 'hopeful' : 'neutral'
+  return ` with ${tone} lyrics`
 }
 
 // Why a song from the user's own listening was picked (frontend only; the
@@ -63,7 +66,8 @@ function sourcePhrase(song) {
 
 /**
  * One-sentence explanation per track (FR-3), naming what actually places the
- * song: tempo, the audio traits behind its mood, its lyrics and where it came
+ * song: tempo, the audio traits behind its mood, its lyric tone and where it
+ * came
  * from, then what it does at this stage of the session.
  */
 export function explain(song, stageName, start, goal) {

@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react'
 import MoodGrid from '../components/MoodGrid.jsx'
 import MoodRibbon from '../components/MoodRibbon.jsx'
 import { useAura } from '../aura.js'
+import MoodTags from '../components/MoodTags.jsx'
 import { fmtMin } from './Playlist.jsx'
 
 const COMMENTARY = {
@@ -93,6 +94,7 @@ export default function Session({ result, blinded, onEnd }) {
             <button type="button" className="btn btn-secondary" onClick={() => go(i + 1)} disabled={i === playlist.length - 1}>Next</button>
             <button type="button" className="btn btn-quiet" onClick={onEnd}>End session</button>
           </div>
+          <MoodTags tags={track.mood_tags} />
           <p className="muted">{track.explanation}</p>
         </div>
 

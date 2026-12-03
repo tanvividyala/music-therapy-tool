@@ -21,7 +21,7 @@ const FIELD = Array.from({ length: CELLS * CELLS }, (_, k) => {
   return { x: col * STEP, y: row * STEP, fill: moodColor([v, a]) }
 })
 
-export default function MoodGrid({ value, onChange, path = [], pathLabels = null, current = null, markers = [] }) {
+export default function MoodGrid({ value, onChange, path = [], pathLabels = null, current = null, markers = [], goal = null }) {
   const id = useId().replace(/:/g, '')
   const [hover, setHover] = useState(null) // index of the path stop being pointed at
   const interactive = Boolean(onChange)
@@ -113,6 +113,22 @@ export default function MoodGrid({ value, onChange, path = [], pathLabels = null
               </text>
             </g>
           ))}
+          {goal && (
+            // Questionnaire step 3: a faint preview of where the chosen goal leads.
+            <g className="moodgrid-goal" aria-hidden="true">
+              {value && (
+                <line x1={toPx(value[0])} y1={toPy(value[1])} x2={toPx(goal.point[0])} y2={toPy(goal.point[1])} />
+              )}
+              <circle cx={toPx(goal.point[0])} cy={toPy(goal.point[1])} r={16} />
+              <text
+                x={toPx(goal.point[0]) + (goal.point[0] > 0.4 ? -22 : 22)}
+                y={toPy(goal.point[1]) + 4}
+                textAnchor={goal.point[0] > 0.4 ? 'end' : 'start'}
+              >
+                {goal.label}
+              </text>
+            </g>
+          )}
           {current && <circle className="moodgrid-current" cx={toPx(current[0])} cy={toPy(current[1])} r={8} />}
           {value && <circle className="moodgrid-value" cx={toPx(value[0])} cy={toPy(value[1])} r={9} />}
         </svg>

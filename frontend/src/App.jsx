@@ -10,6 +10,7 @@ import { explain, shuffled } from './logic/planner.js'
 import { isDistress } from './logic/questionnaire.js'
 import { estimateMood } from './logic/mood.js'
 import { fetchLyricScores } from './logic/lyrics.js'
+import { loadCatalog } from './logic/catalog.js'
 import * as spotify from './spotify.js'
 import * as store from './storage.js'
 import Questionnaire from './screens/Questionnaire.jsx'
@@ -17,18 +18,10 @@ import Playlist from './screens/Playlist.jsx'
 import Session from './screens/Session.jsx'
 import { Debrief, PilotResults } from './screens/Pilot.jsx'
 import { Crisis, Disclaimer, Login } from './screens/Simple.jsx'
-import ModelToggle from './components/ModelToggle.jsx'
+import Loader from './components/Loader.jsx'
+import { ROUTES } from './config.js'
 
 const MODE_KEY = 'muiso.mode' // 'spotify' | 'demo'
-const MODEL_KEY = 'muiso.moodModel' // TEMPORARY testing toggle: 'rules' | 'learned'
-
-function readModel() {
-  try {
-    return localStorage.getItem(MODEL_KEY) === 'learned' ? 'learned' : 'rules'
-  } catch {
-    return 'rules'
-  }
-}
 
 export default function App() {
   const [user, setUser] = useState(null) // { id, name, spotify: bool }
@@ -38,17 +31,8 @@ export default function App() {
   const [session, setSession] = useState(null) // saved session row for the current playlist (FR-6 debrief)
   const [intake, setIntake] = useState(null) // { stress, wellbeing } from the questionnaire; debrief sliders start here (not stored)
   const [busy, setBusy] = useState(false)
+  const [loading, setLoading] = useState(null) // { stage, from, to, goalName } while a playlist is built
   const [pending, setPending] = useState(null) // { answers, base } while the crisis screen is up (FR-2)
-  const [moodModel, setMoodModel] = useState(readModel)
-
-  function chooseModel(m) {
-    setMoodModel(m)
-    try {
-      localStorage.setItem(MODEL_KEY, m)
-    } catch {
-      // storage unavailable (private mode): the toggle still works for this visit
-    }
-  }
 
   const enter = useCallback((u) => {
     setUser(u)
@@ -131,23 +115,29 @@ export default function App() {
 
   async function buildPlaylist(answers, base, crisisShown) {
     setBusy(true)
+    const progress = (stage) => setLoading({ stage, from: answers.mood, to: ROUTES[answers.goal]?.end, goalName: answers.goal })
+    progress('gathering')
     try {
       // FR-6: consenting pilot testers get a blinded ordered or shuffled condition.
       const condition = answers.consent ? store.nextCondition(user.id) : 'ordered'
       // FR-3: the user's own listening leads when they are signed in to Spotify,
-      // searched in rounds until it covers the mood path.
-      const taste = user.spotify ? await spotify.tasteExplorer(estimateMood, answers.genres).start().catch(() => null) : null
+      // searched in rounds until it covers the mood path, and scored with the
+      // same learned mood model as the catalog (its coefficients ship in catalog.json).
+      const moodModel = user.spotify ? (await loadCatalog()).meta?.mood_model : null
+      const taste = moodModel
+        ? await spotify.tasteExplorer((f) => estimateMood(f, moodModel), answers.genres).start().catch(() => null)
+        : null
       // Variety: random picks among near-equal songs, and songs from the last
       // three sessions are held back unless nothing else fits.
       const recent = store.getSessions(user.id).slice(-3).flatMap((s) => (s.items || []).map((it) => it.song_id))
       const res = await generatePlaylist(answers, {
         rand: Math.random,
         recent,
-        model: moodModel,
         personal: taste ? [...taste.songs] : [],
         expand: taste ? () => taste.more().catch(() => null) : null,
         taste: taste?.taste,
         scoreLyrics: fetchLyricScores,
+        onStage: progress,
       })
       if (condition === 'shuffled') {
         res.playlist = shuffled(res.playlist).map((t) => ({ ...t, explanation: explain(t, t.stage, res.start, res.goal) }))
@@ -156,7 +146,6 @@ export default function App() {
         ...base,
         crisis_shown: crisisShown,
         condition,
-        mood_model: res.model, // TEMPORARY: which estimate ordered this playlist
         items: res.playlist.map((t, position) => ({ position, song_id: t.song_id, explanation: t.explanation })),
       }
       store.saveSession(user.id, s)
@@ -167,6 +156,7 @@ export default function App() {
       if (user.spotify) resolveTracks(res.playlist)
     } finally {
       setBusy(false)
+      setLoading(null)
     }
   }
 
@@ -219,7 +209,6 @@ export default function App() {
     <main className={`app screen-${screen}`}>
       {/* The aura: two still blooms coloured by mood (aura.js, useAura). */}
       <div id="aura" className="aura" aria-hidden="true" data-state="off" />
-      <ModelToggle value={moodModel} onChange={chooseModel} />
       {user && (
         <header className="topbar">
           <span className="wordmark">Muiso</span>
@@ -232,8 +221,9 @@ export default function App() {
           </nav>
         </header>
       )}
-      {screen === 'loading' && <p className="loading" role="status">Loading…</p>}
-      {screen === 'login' && (
+      {/* The load screen takes over while the app starts or a playlist is built. */}
+      {(screen === 'loading' || loading) && <Loader {...(loading || {})} />}
+      {!loading && screen === 'login' && (
         <Login
           error={error}
           onSpotify={() => spotify.login()}
@@ -243,7 +233,7 @@ export default function App() {
           }}
         />
       )}
-      {screen === 'disclaimer' && (
+      {!loading && screen === 'disclaimer' && (
         <Disclaimer
           onAccept={() => {
             store.acknowledge(user.id)
@@ -251,12 +241,12 @@ export default function App() {
           }}
         />
       )}
-      {screen === 'questionnaire' && (
+      {!loading && screen === 'questionnaire' && (
         <Questionnaire onSubmit={submitQuestionnaire} busy={busy} loadTaste={user.spotify ? spotify.topArtistsAndGenres : null} />
       )}
       {/* From the intake, the user can continue to their playlist; from the debrief there is nothing pending. */}
-      {screen === 'crisis' && <Crisis onBack={leaveCrisis} onContinue={pending ? continueFromCrisis : null} busy={busy} />}
-      {screen === 'playlist' && result && (
+      {!loading && screen === 'crisis' && <Crisis onBack={leaveCrisis} onContinue={pending ? continueFromCrisis : null} busy={busy} />}
+      {!loading && screen === 'playlist' && result && (
         <Playlist
           result={result}
           goalName={result.goalName}
@@ -267,11 +257,11 @@ export default function App() {
           onRestart={() => setScreen('questionnaire')}
         />
       )}
-      {screen === 'session' && result && (
+      {!loading && screen === 'session' && result && (
         <Session result={result} blinded={blinded} onEnd={() => setScreen(session ? 'debrief' : 'playlist')} />
       )}
-      {screen === 'debrief' && session && <Debrief initial={intake} onSubmit={submitDebrief} onSkip={skipDebrief} />}
-      {screen === 'pilot' && <PilotResults sessions={store.getSessions(user.id)} onBack={() => setScreen('questionnaire')} />}
+      {!loading && screen === 'debrief' && session && <Debrief initial={intake} onSubmit={submitDebrief} onSkip={skipDebrief} />}
+      {!loading && screen === 'pilot' && <PilotResults sessions={store.getSessions(user.id)} onBack={() => setScreen('questionnaire')} />}
     </main>
   )
 }

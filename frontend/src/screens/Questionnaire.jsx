@@ -82,7 +82,7 @@ export default function Questionnaire({ onSubmit, loadTaste, busy }) {
       <fieldset className="step step-mood">
         <legend>1. How are you feeling right now?</legend>
         <p className="muted">Click the spot on the grid that best matches your mood.</p>
-        <MoodGrid value={mood} onChange={setMood} />
+        <MoodGrid value={mood} onChange={setMood} goal={goal && ROUTES[goal] ? { point: ROUTES[goal].end, label: goal } : null} />
         {mood && <p className="mood-read">You feel: {describeMood(mood)}</p>}
       </fieldset>
 

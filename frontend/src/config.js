@@ -5,18 +5,16 @@
 // Distress rule (FR-2, UT-1). Swap here without code changes.
 // Question 2 = stress slider + wellbeing sliders, all 1-10. Crisis screen shows
 // when their sum >= DISTRESS_SUM_THRESHOLD or any one >= DISTRESS_ITEM_THRESHOLD.
-export const DISTRESS_SUM_THRESHOLD = 20
-export const DISTRESS_ITEM_THRESHOLD = 8
+export const DISTRESS_SUM_THRESHOLD = 21
+export const DISTRESS_ITEM_THRESHOLD = 9
 
 // Wellbeing items are answered on a 1-10 slider from No to Yes, starting at 5.
-// Note: stress also starts at 5, so untouched defaults sum to 20 and meet the
-// distress rule (kept on purpose).
+// Untouched defaults (stress 5 + two 5s) sum to 15, below the distress rule.
 export const WELLBEING_SCALE = { min: 1, max: 10, initial: 5, minLabel: 'No', maxLabel: 'Yes' }
 
 export const WELLBEING_ITEMS = [
   { id: 'hopeless', text: 'Over the last two weeks, have you often felt down, depressed or hopeless?' },
   { id: 'cope', text: 'Right now, do you feel unable to cope or keep yourself safe?' },
-  { id: 'sleep', text: 'Have you been unable to sleep or function day to day?' },
 ]
 
 // NFR-5

@@ -19,7 +19,7 @@ body { display: flex; flex-direction: column; min-height: 100dvh; }
   margin-inline: auto;
   padding: 0 var(--gutter) var(--space-2xl);
 }
-.app > :not(.aura, .model-toggle) { position: relative; z-index: var(--z-raised); }
+.app > :not(.aura) { position: relative; z-index: var(--z-raised); }
 
 /* Two still blooms: where you are (top left) and where you are going (bottom right). */
 .aura {
@@ -207,6 +207,11 @@ button.link:hover { color: var(--color-ink); text-decoration: underline; text-de
 .stop-label-stage { font-weight: 600; font-size: var(--text-xs); }
 .moodgrid-marker circle { fill: none; stroke: currentColor; stroke-width: 2; }
 .moodgrid-marker text { fill: currentColor; font-family: var(--font-body); font-size: 11px; font-weight: 600; }
+.moodgrid-goal { pointer-events: none; animation: goal-in 300ms ease-out; }
+.moodgrid-goal circle, .moodgrid-goal line { fill: none; stroke: var(--color-ink); stroke-width: 1.5; stroke-dasharray: 3 4; stroke-linecap: round; opacity: 0.45; }
+.moodgrid-goal text { fill: var(--color-ink); opacity: 0.6; font-family: var(--font-body); font-size: 11px; font-weight: 600; }
+@keyframes goal-in { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .moodgrid-goal { animation: none; } }
 .moodgrid-current { fill: var(--color-accent); stroke: var(--color-paper); stroke-width: 3; }
 .moodgrid-value { fill: var(--color-paper); stroke: var(--color-ink); stroke-width: 3; }
 
@@ -383,34 +388,6 @@ button.link:hover { color: var(--color-ink); text-decoration: underline; text-de
 .table th { text-align: left; font-weight: 600; color: var(--color-ink-2); white-space: nowrap; padding: var(--space-sm) var(--space-md) var(--space-sm) 0; }
 .table td { padding: var(--space-sm) var(--space-md) var(--space-sm) 0; border-top: var(--rule-hair) solid var(--color-rule); }
 
-/* ---------- Testing toggle (TEMPORARY) ---------- */
-
-.model-toggle {
-  position: fixed;
-  left: var(--space-md);
-  bottom: var(--space-md);
-  z-index: var(--z-toast);
-  display: flex;
-  align-items: center;
-  gap: var(--space-2xs);
-  padding: var(--space-2xs);
-  border: var(--rule-hair) solid var(--color-rule);
-  border-radius: var(--radius-pill);
-  background: var(--color-paper);
-  font-size: var(--text-xs);
-}
-.model-toggle-title { color: var(--color-muted); padding-inline: var(--space-xs); }
-.model-toggle button {
-  min-height: 32px;
-  padding: var(--space-2xs) var(--space-sm);
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: none;
-  color: var(--color-ink-2);
-  cursor: pointer;
-}
-.model-toggle button.active { background: var(--color-paper-3); color: var(--color-ink); font-weight: 600; }
-
 /* ---------- Narrow screens ---------- */
 
 @media (max-width: 60rem) {
@@ -435,9 +412,99 @@ button.link:hover { color: var(--color-ink); text-decoration: underline; text-de
   .session-cover { width: 64px; height: 64px; }
   .track-meta { grid-column: 2; text-align: left; white-space: normal; padding-top: 0; }
   .sim-row { flex-wrap: wrap; }
-  .model-toggle { position: static; width: fit-content; margin-top: var(--space-md); }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .aura { transition: none; }
+}
+
+/* ---------- Load screen (components/Loader.jsx) ---------- */
+/* Its own screen: a breathing mood blob, tinted from where you are to where you
+ * are going, centred on the page with the aura behind it. */
+
+.loader {
+  min-height: calc(100dvh - 9rem);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-sm);
+  padding: var(--gutter);
+  text-align: center;
+  animation: loader-in var(--dur-long) var(--ease-out) both;
+}
+.loader-stage { position: relative; width: 168px; height: 188px; display: grid; place-items: end center; }
+
+.loader-blob {
+  width: 132px;
+  height: 124px;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(circle at 32% 28%, color-mix(in oklch, var(--blob-from) 55%, white), var(--blob-from) 45%, var(--blob-to));
+  box-shadow: 0 18px 40px -18px color-mix(in oklch, var(--blob-to) 70%, var(--color-ink));
+  border-radius: 48% 52% 46% 54% / 56% 50% 50% 44%;
+  animation: loader-breathe 8s var(--ease-in-out) infinite, loader-morph 9s var(--ease-in-out) infinite;
+}
+.loader-face { position: relative; width: 54px; height: 30px; display: flex; justify-content: space-between; }
+.loader-eye {
+  width: 9px; height: 11px; border-radius: 50%;
+  background: var(--color-ink);
+  animation: loader-blink 5s infinite;
+}
+.loader-smile {
+  position: absolute; left: 50%; bottom: -4px; width: 16px; height: 8px; translate: -50% 0;
+  border: 2.5px solid var(--color-ink); border-top: 0; border-radius: 0 0 16px 16px;
+}
+.loader-face::before, .loader-face::after { /* rosy cheeks */
+  content: ""; position: absolute; top: 14px; width: 12px; height: 7px; border-radius: 50%;
+  background: oklch(78% 0.09 15 / 0.55);
+}
+.loader-face::before { left: -10px; }
+.loader-face::after { right: -10px; }
+
+.loader-note {
+  position: absolute; bottom: 70px;
+  font-size: var(--text-xl); color: var(--color-accent);
+  opacity: 0;
+  animation: loader-float 6s var(--ease-out) infinite;
+}
+.loader-note.n1 { left: 8px; }
+.loader-note.n2 { left: 50%; animation-delay: 2s; font-size: var(--text-lg); }
+.loader-note.n3 { right: 6px; animation-delay: 4s; }
+
+.loader-status { font-family: var(--font-display); font-size: var(--text-xl); color: var(--color-ink); margin-top: var(--space-md); }
+.loader-dots span { animation: loader-dot 1.4s infinite both; }
+.loader-dots span:nth-child(2) { animation-delay: 0.2s; }
+.loader-dots span:nth-child(3) { animation-delay: 0.4s; }
+.loader-breath { letter-spacing: 0.04em; }
+
+@keyframes loader-in { from { opacity: 0; } }
+@keyframes loader-breathe { 0%, 100% { scale: 0.9; } 50% { scale: 1.06; } }
+@keyframes loader-morph {
+  0%, 100% { border-radius: 48% 52% 46% 54% / 56% 50% 50% 44%; }
+  50% { border-radius: 54% 46% 52% 48% / 48% 56% 44% 52%; }
+}
+@keyframes loader-blink { 0%, 92%, 100% { scale: 1 1; } 95% { scale: 1 0.1; } }
+@keyframes loader-float {
+  0% { opacity: 0; translate: 0 0; rotate: -8deg; }
+  20% { opacity: 0.9; }
+  100% { opacity: 0; translate: 0 -90px; rotate: 10deg; }
+}
+@keyframes loader-dot { 0%, 80%, 100% { opacity: 0.2; } 40% { opacity: 1; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .loader, .loader-blob, .loader-eye, .loader-note, .loader-dots span { animation: none; }
+  .loader-note { opacity: 0.6; }
+  .loader-note.n1 { translate: 0 -30px; } .loader-note.n2 { translate: 0 -60px; } .loader-note.n3 { translate: 0 -20px; }
+}
+
+/* Claude's mood tags (components/MoodTags.jsx): small pills above a song's explanation. */
+.mood-tags { display: flex; flex-wrap: wrap; gap: var(--space-3xs); list-style: none; margin: 0; padding: 0; }
+.mood-tags li {
+  padding: 1px var(--space-xs);
+  border-radius: var(--radius-pill);
+  background: var(--color-accent-soft);
+  color: var(--color-ink-2);
+  font-size: var(--text-xs);
+  line-height: 1.6;
 }

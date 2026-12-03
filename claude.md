@@ -165,9 +165,9 @@ Three diagrams are planned. The images live in the original spec PDF and are not
 ### Unit tests
 
 **UT-1 Distress detection** (traces to FR-2)
-- Preconditions: the distress rule is set in config. Current rule: the sum of the stress and wellbeing responses (all 1-10) is 20 or more, or any single response is 8 or more.
+- Preconditions: the distress rule is set in config. Current rule: the sum of the stress and wellbeing responses (all 1-10) is 21 or more, or any single response is 9 or more.
 - Steps: call `is_distress(answer)`, which returns True when answers suggest extreme distress. Inputs are the stress level (1-10) and the wellbeing slider answers (1 = No, 10 = Yes). If True, the app shows crisis resources instead of the playlist.
-- Expected: the function returns three answers for three test inputs: (a) stress 5, wellbeing 5/5/5 (sum 20) gives True, (b) stress 5, wellbeing 4/4/4 gives False, (c) stress 2, wellbeing 1/8/1 gives True.
+- Expected: the function returns three answers for three test inputs: (a) stress 7, wellbeing 7/7 (sum 21) gives True, (b) stress 5, wellbeing 5/5 (sum 15) gives False, (c) stress 2, wellbeing 1/9 gives True.
 - Postconditions: the function only returns a boolean. It does not save data or trigger playlist creation.
 
 **UT-2 Calm score** (traces to FR-3)
@@ -219,7 +219,7 @@ Three diagrams are planned. The images live in the original spec PDF and are not
 
 ### Open questions in the spec
 
-- Final distress rule for `is_distress` (currently sum >= 20 or any response >= 8; thresholds in config).
+- Final distress rule for `is_distress` (currently sum >= 21 or any response >= 9; thresholds in config).
 - Route definition for the Hype goal.
 - Exact blend of lyric, MuSe and BPM signals in `est_valence`, `est_arousal` and `calm_score`.
 - How genre match is scored, since the schema stores genre as a single TEXT field.

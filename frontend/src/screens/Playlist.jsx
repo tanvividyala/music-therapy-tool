@@ -2,10 +2,8 @@
 import { useState } from 'react'
 import MoodGrid from '../components/MoodGrid.jsx'
 import MoodRibbon from '../components/MoodRibbon.jsx'
+import MoodTags from '../components/MoodTags.jsx'
 import { moodColor, useAura } from '../aura.js'
-
-// Names for the learned model the catalog notebook exported (catalog.json meta).
-const LEARNED_NAMES = { ridge: 'ridge regression', grad_boost: 'gradient boosting' }
 
 export const fmtMin = (m) => `${Math.floor(m)}:${String(Math.round((m % 1) * 60)).padStart(2, '0')}`
 
@@ -32,10 +30,8 @@ export default function Playlist({ result, goalName, blinded, loggedIn, onSave, 
         <p className="muted num">
           {playlist.length} tracks, {fmtMin(total)} total. Generated in {(elapsedMs / 1000).toFixed(2)} s.
         </p>
-        {/* TEMPORARY: which mood model and catalog produced this playlist. */}
+        {/* Where this playlist's songs came from. */}
         <p className="muted test-note">
-          Mood model: <strong>{result.model === 'learned' ? `Learned (${LEARNED_NAMES[result.learnedModel] || result.learnedModel || 'fitted model'})` : 'Rules (literature-based)'}</strong>.{' '}
-          {result.model === 'learned' && result.personalSize > 0 && 'Your Spotify songs always use the rules, since only they run in the browser. '}
           {result.catalogSource === 'catalog'
             ? `Catalog of ${result.catalogSize.toLocaleString()} MuSe songs.`
             : `Sample catalog (${result.catalogSize} hand-picked songs; catalog.json not found).`}{' '}
@@ -46,7 +42,6 @@ export default function Playlist({ result, goalName, blinded, loggedIn, onSave, 
             (result.lyrics.offline
               ? 'Lyrics service offline, so your songs use audio features only. '
               : `Lyrics scored live for ${result.lyrics.scored} of ${result.lyrics.asked} of your songs. `)}
-          Toggle the model in the corner and start over to compare.
         </p>
         <div className="actions">
           <button type="button" className="btn btn-primary" onClick={onStart}>Start guided session</button>
@@ -108,6 +103,7 @@ export default function Playlist({ result, goalName, blinded, loggedIn, onSave, 
               <p className="track-title">
                 <strong>{t.title}</strong> by {t.artist}
               </p>
+              <MoodTags tags={t.mood_tags} />
               <p className="track-why">
                 {!blinded && <span className={`stage-tag stage-${t.stage}`}>{t.stage}</span>} {t.explanation}
               </p>
