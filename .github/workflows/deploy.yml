@@ -1,0 +1,59 @@
+# Deploy the web app to GitHub Pages on every push to main that touches the frontend.
+# Same steps as `npm run deploy` in frontend/: tests, build, publish dist/ to the
+# gh-pages branch (the branch Pages serves). Can also be run by hand from the Actions tab.
+#
+# Needs the repository variable VITE_SPOTIFY_CLIENT_ID (Settings > Secrets and
+# variables > Actions > Variables). The Client ID is public (PKCE, no secret).
+name: Deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "frontend/**"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write   # push to the gh-pages branch
+
+concurrency:
+  group: pages-deploy
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - run: npm ci
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        env:
+          VITE_SPOTIFY_CLIENT_ID: ${{ vars.VITE_SPOTIFY_CLIENT_ID }}
+        run: |
+          if [ -z "$VITE_SPOTIFY_CLIENT_ID" ]; then
+            echo "::error::Set the VITE_SPOTIFY_CLIENT_ID repository variable, or Spotify login breaks on the live site."
+            exit 1
+          fi
+          npm run build
+
+      - name: Publish to gh-pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: frontend/dist
+          commit_message: "Deploy ${{ github.sha }}"

@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import { ROUTES } from '../config.js'
 import { generatePlaylist, withLyrics } from './api.js'
-import { estimateMood, featureRow, genreBucket, intensity } from './mood.js'
+import { chooseModel, estimateMood, featureRow, genreBucket, intensity } from './mood.js'
 import { distance, explain, orderPlaylist } from './planner.js'
 
 const QUIET_ACOUSTIC_MINOR = { energy: 0.15, valence: 0.2, acousticness: 0.9, loudness: -22, mode: 0 }
@@ -116,6 +116,23 @@ describe('FR-3 playlists from the user\'s listening', () => {
     const [noModel] = withLyrics([song], { a: scored }, null) // mock catalog: lyrics kept, mood unchanged
     expect(noModel.valence).toBe(song.valence)
     expect(withLyrics([song], { a: { ...scored, flags: 'self_harm' } }, TOY)).toEqual([])
+  })
+
+  it('falls back to the ridge without Claude when Claude did not score the lyrics', () => {
+    // Fallback model: same as TOY minus Claude's columns; valence follows lyric valence.
+    const cols = COLUMNS.filter((c) => !['has_llm', 'llm_valence', 'llm_arousal'].includes(c))
+    const NO_LLM = { ...TOY, columns: cols, coef: [cols.map((c) => (c === 'lyric_valence' ? 1 : 0)), cols.map(() => 0)] }
+    const lyricsOnly = { ...LOUD_BRIGHT_MAJOR, lyric_valence: -0.6, lyric_arousal: 0.1 }
+    expect(chooseModel(lyricsOnly, TOY, NO_LLM)).toBe(NO_LLM)
+    expect(chooseModel({ ...lyricsOnly, llm_valence: -0.8, llm_arousal: 0 }, TOY, NO_LLM)).toBe(TOY)
+    expect(chooseModel(LOUD_BRIGHT_MAJOR, TOY, NO_LLM)).toBe(TOY) // instrumental
+    expect(chooseModel(lyricsOnly, TOY, null)).toBe(TOY)
+
+    const mood = estimateMood(LOUD_BRIGHT_MAJOR, TOY)
+    const song = { spotify_id: 'a', source: 'top', genre: 'indie', features: LOUD_BRIGHT_MAJOR, mood, valence: mood[0], arousal: mood[1] }
+    const classifierOnly = { status: 'scored', lyric_valence: -0.6, lyric_arousal: 0.1, flags: '', llm_missing: true }
+    const [out] = withLyrics([song], { a: classifierOnly }, TOY, NO_LLM)
+    expect(out.valence).toBeCloseTo(-0.6 * 0.45)
   })
 
   it('asks for lyric scores and keeps working when the service is offline', async () => {

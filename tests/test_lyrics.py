@@ -92,8 +92,10 @@ def test_claude_failure_keeps_the_classifier_scores():
         raise RuntimeError("API down")
     out = score_song(FakeGenius([HIT]), sad_classifier, "Quiet Song", "Some Band", llm=broken)
     assert out["status"] == "scored" and "llm_valence" not in out
+    assert out["llm_missing"] is True   # retried once Claude is back
     out = score_song(FakeGenius([HIT]), sad_classifier, "Quiet Song", "Some Band", llm=lambda t: None)   # refusal
     assert out["status"] == "scored" and "llm_valence" not in out
+    assert "llm_missing" not in out     # a refusal is final
 
 
 def test_featured_artists_and_title_suffixes_still_match():

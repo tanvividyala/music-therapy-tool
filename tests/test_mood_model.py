@@ -7,7 +7,7 @@ from sklearn.linear_model import Ridge
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from tmr.mood_model import (SPREAD, estimate_mood, export_linear, feature_columns, feature_row,
+from tmr.mood_model import (LLM_COLUMNS, SPREAD, choose_model, estimate_mood, export_linear, feature_columns, feature_row,
                             genre_bucket, stretch)
 
 GENRES = ["rock", "indie"]
@@ -88,3 +88,19 @@ def test_exported_coefficients_reproduce_the_fitted_pipeline():
         for t, got in enumerate((v, a)):
             want = stretch(fitted[i, t], model["raw_mean"][t], model["raw_std"][t], model["center"][t])
             assert abs(got - want) < 1e-9
+
+
+def test_fallback_model_is_used_when_claude_did_not_score_the_lyrics():
+    """Claude out of credits: songs with lyrics but no Claude scores use the
+    ridge trained without Claude's inputs; everything else keeps the main one."""
+    cols = [c for c in COLUMNS if c not in LLM_COLUMNS]
+    fallback = {**TOY, "columns": cols,
+                "coef": [[1.0 if c == "lyric_valence" else 0.0 for c in cols], [0.0] * len(cols)]}
+    lyrics_only = {**LOUD_BRIGHT_MAJOR, "lyric_valence": -0.6, "lyric_arousal": 0.1}
+    with_claude = {**lyrics_only, "llm_valence": -0.8, "llm_arousal": 0.0}
+    assert choose_model(lyrics_only, TOY, fallback) is fallback
+    assert choose_model(with_claude, TOY, fallback) is TOY
+    assert choose_model(LOUD_BRIGHT_MAJOR, TOY, fallback) is TOY   # instrumental
+    assert choose_model(lyrics_only, TOY, None) is TOY              # older catalog without a fallback
+    v, _ = estimate_mood(lyrics_only, choose_model(lyrics_only, TOY, fallback))
+    assert abs(v - (-0.6 * SPREAD)) < 1e-9
