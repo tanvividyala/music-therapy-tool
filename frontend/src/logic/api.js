@@ -117,13 +117,31 @@ function matchesTaste(song, taste) {
   return genreMatch(song, taste.genres || []) === 1
 }
 
+const credited = (s) => String(s.artist || '').toLowerCase().split(/,| feat\.| ft\.| & /i).map((a) => a.trim()).filter(Boolean)
+
+/**
+ * Catalog (test set) songs allowed into a playlist: only a song the user's
+ * listening already holds, or one by an artist from their listening or an
+ * artist similar to theirs. Genre alone is not enough. Artists come from their
+ * own tracks (top, saved), their favourite artists (taste.artists), songs by
+ * those artists, and similar-artist songs; genre-search songs don't count.
+ */
+export function inListening(catalog, personal, taste) {
+  const theirs = personal.filter((s) => s.source !== 'genre')
+  const ids = new Set(personal.map((s) => s.spotify_id).filter(Boolean))
+  const keys = new Set(personal.map(songKey))
+  const artists = new Set([...theirs.flatMap(credited), ...(taste?.artists || []).map((a) => String(a).toLowerCase().trim())])
+  return catalog.filter((s) => (s.spotify_id && ids.has(s.spotify_id)) || keys.has(songKey(s)) || credited(s).some((a) => artists.has(a)))
+}
+
 /**
  * Build the candidate pool from the user's own songs first (tiers in the order
  * their familiarity answer asks for). covered = their songs reach the start and
  * goal moods with enough music, so no more searching is needed.
- * Only when their music can't get close does the catalog fill the gap, taste-
- * matched first and a couple of songs per gap, marked gapFill so the
- * explanation can say so.
+ * Only when their music can't get close does the catalog fill the gap, a
+ * couple of songs per gap, marked gapFill so the explanation can say so.
+ * catalogAll is already limited to songs and artists from their listening
+ * (inListening).
  */
 function blendPool(tiers, catalogAll, start, goal, length, tol, taste) {
   const mine = new Set(tiers.flat().map((s) => s.spotify_id))
@@ -301,6 +319,10 @@ async function buildPlaylist(answers, personal, taste, { rand = null, recent = n
 
   // BPM is a hard filter (spec section 5).
   let pool = songs.filter((s) => route.maxBpm == null || s.bpm <= route.maxBpm)
+  // With a listening history, catalog songs only when the song or its artist
+  // (or a similar artist) is in it. No history at all (signed out / demo):
+  // the catalog is all there is.
+  if (personal.length) pool = inListening(pool, personal, taste)
 
   // FR-3 lyrics first: keep only songs whose lyrics have been classified, as
   // long as enough of them sit along the path. Skipped when the user asked

@@ -665,8 +665,8 @@ button.link:hover { color: var(--color-ink); text-decoration: underline; text-de
 
 /* ---------- How was this calculated? (screens/HowCalculated.jsx) ---------- */
 .how-link { justify-self: start; }
-.how { display: grid; gap: var(--space-xl); max-width: 52rem; }
-.how-head { display: grid; gap: var(--space-sm); justify-items: start; }
+.how { display: grid; gap: var(--space-xl); width: 100%; max-width: 46rem; margin-inline: auto; justify-items: stretch; }
+.how-head { display: grid; gap: var(--space-sm); justify-items: center; text-align: center; }
 .how-head .lead { max-width: 62ch; }
 
 /* Overview diagram: rows of nodes joined by arrows. */
@@ -734,7 +734,8 @@ button.link:hover { color: var(--color-ink); text-decoration: underline; text-de
 }
 .how-exact-body ol { margin: 0; padding-left: var(--space-lg); display: grid; gap: var(--space-xs); }
 .how-exact-body code { font-size: 0.92em; overflow-wrap: anywhere; }
-.how-foot { max-width: 62ch; }
+.how-foot { max-width: 62ch; margin-inline: auto; text-align: center; }
+.how > .btn:last-child { justify-self: center; }
 @media (max-width: 40rem) {
   .how-node { min-width: 0; flex: 1 1 100%; }
   .how-step { grid-template-columns: 1.75rem minmax(0, 1fr); gap: var(--space-sm); }

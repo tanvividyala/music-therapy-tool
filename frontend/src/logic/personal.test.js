@@ -2,7 +2,8 @@
 // playlists built from the user's own Spotify listening.
 import { describe, expect, it } from 'vitest'
 import { ROUTES } from '../config.js'
-import { dedupeSongs, generatePlaylist, withLyrics } from './api.js'
+import { dedupeSongs, generatePlaylist, inListening, withLyrics } from './api.js'
+import { MOCK_CATALOG } from './mockCatalog.js'
 import { chooseModel, estimateMood, featureRow, genreBucket, intensity } from './mood.js'
 import { distance, explain, orderPlaylist } from './planner.js'
 import { artistMatch, genreMatch } from './scoring.js'
@@ -162,13 +163,33 @@ describe('FR-3 playlists from the user\'s listening', () => {
     expect(res.fromYou).toBe(res.playlist.length)
   })
 
-  it('fills only small, taste-matched gaps when the user\'s music runs out', async () => {
+  it('fills only small gaps, from artists in the user\'s listening, when their music runs out', async () => {
     const tense = history().filter((s) => s.arousal > 0.2)
-    const res = await generatePlaylist(calm(''), { personal: tense, expand: async () => null, taste: { artists: [], genres: ['indie pop'] } })
+    const taste = { artists: ['Jack Johnson', 'The Paper Kites', 'beabadoobee'], genres: ['indie pop'] }
+    const res = await generatePlaylist(calm(''), { personal: tense, expand: async () => null, taste })
     expect(res.search.covered).toBe(false)
     expect(res.search.filled).toBeGreaterThan(0)
     expect(res.search.filled).toBeLessThan(res.fromYou) // mostly still theirs
-    for (const t of res.playlist.filter((x) => x.gapFill)) expect(t.explanation).toMatch(/outside your listening/)
+    for (const t of res.playlist.filter((x) => x.gapFill)) {
+      expect(taste.artists).toContain(t.artist)
+      expect(t.explanation).toMatch(/not in your listening/)
+    }
+  })
+
+  it('never uses catalog songs whose song or artist is not in the user\'s listening', async () => {
+    const tense = history().filter((s) => s.arousal > 0.2)
+    // Genre alone (indie, folk, ...) doesn't count: only artists they listen to.
+    const res = await generatePlaylist(calm(''), { personal: tense, expand: async () => null, taste: { artists: [], genres: ['indie', 'indie folk', 'acoustic'] } })
+    expect(res.playlist.length).toBeGreaterThan(0)
+    expect(res.fromYou).toBe(res.playlist.length)
+    // A song they have, by an artist not otherwise theirs, may come from the catalog.
+    const listened = { ...tense[0], song_id: 'spotify:x', spotify_id: 'x', title: 'Bloom', artist: 'The Paper Kites', source: 'genre' }
+    const pool = inListening(MOCK_CATALOG, [...tense, listened], null)
+    expect(pool.map((s) => s.title)).toEqual(['Bloom'])
+    // Songs by similar artists count; songs merely found by genre search don't.
+    const similar = { ...listened, title: 'Other', artist: 'Jack Johnson', source: 'similar' }
+    expect(inListening(MOCK_CATALOG, [similar], null).map((s) => s.title)).toEqual(['Banana Pancakes', 'Better Together'])
+    expect(inListening(MOCK_CATALOG, [{ ...similar, source: 'genre' }], null)).toEqual([])
   })
 
   it('calm score steers the picks but keeps UT-3 (ends fixed, distance never increases)', () => {
@@ -342,7 +363,10 @@ describe('FR-3 iso path reaches both ends', () => {
   it('borrows catalog songs when the user\'s music stops short of the start and goal', async () => {
     // Only mid-grid songs: the nearest is 0.32 from the Calm start (0.14 from the goal).
     const mid = history().filter((s) => Math.abs(s.valence) <= 0.3 && Math.abs(s.arousal) <= 0.3)
-    const res = await generatePlaylist(calm(''), { personal: mid, expand: async () => null })
+    // Only artists from their listening may fill: Linkin Park near the start, Jack Johnson near the goal.
+    const taste = { artists: ['Linkin Park', 'Jack Johnson'], genres: [] }
+    const res = await generatePlaylist(calm(''), { personal: mid, expand: async () => null, taste })
+    for (const t of res.playlist.filter((x) => x.gapFill)) expect(taste.artists).toContain(t.artist)
     const own = (p) => Math.min(...mid.map((s) => distance(s, p)))
     expect(distance(res.playlist[0], res.start)).toBeLessThan(own(res.start))
     expect(distance(res.playlist[0], res.start)).toBeLessThan(0.2)

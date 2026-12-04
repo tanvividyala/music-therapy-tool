@@ -120,7 +120,7 @@ function lyricPhrase(song) {
 // Why a song from the user's own listening was picked (frontend only; the
 // Python planner has no listening history yet).
 function sourcePhrase(song) {
-  if (song.gapFill) return ' from outside your listening (none of your songs reached this mood)'
+  if (song.gapFill) return ' by an artist you listen to, though not in your listening (none of your songs reached this mood)'
   if (song.source === 'top') return ' from your top tracks'
   if (song.source === 'saved') return ' from your Liked Songs'
   if (song.source === 'artist' && song.picked) return ' by an artist you chose'
