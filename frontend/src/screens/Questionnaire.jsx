@@ -1,7 +1,9 @@
 // FR-2: mood, stress (1-10), wellbeing items, goal, texture, length, genres.
 import { useEffect, useState } from 'react'
 import MoodGrid from '../components/MoodGrid.jsx'
-import WellbeingSliders, { initialWellbeing } from '../components/WellbeingSliders.jsx'
+import WellbeingSliders, { initialWellbeing, wellbeingAnswered } from '../components/WellbeingSliders.jsx'
+import TastePicker from '../components/TastePicker.jsx'
+import { loadCatalog } from '../logic/catalog.js'
 import { GOAL_TAGS, ROUTES, SESSION_LENGTHS } from '../config.js'
 import { describeMood, recommendGoal } from '../logic/questionnaire.js'
 import { RESTING, useAura } from '../aura.js'
@@ -16,33 +18,56 @@ function Chip({ name, checked, onChange, disabled, children }) {
   )
 }
 
-export default function Questionnaire({ onSubmit, loadTaste, busy }) {
+export default function Questionnaire({ onSubmit, loadTaste, searchArtists = null, similarArtists = null, busy }) {
   const [mood, setMood] = useState(null)
   const [stress, setStress] = useState(5)
   const [wellbeing, setWellbeing] = useState(initialWellbeing)
   const [goal, setGoal] = useState(null)
   const [texture, setTexture] = useState({ lyrics: '', loudness: '', familiarity: '' })
   const [length, setLength] = useState(30)
-  const [genres, setGenres] = useState('')
+  const [genres, setGenres] = useState([])
   const [artists, setArtists] = useState([])
-  const [consent, setConsent] = useState(false)
+  const [similar, setSimilar] = useState(true)
+  const [top, setTop] = useState({ genres: [], artists: [] }) // from Spotify
+  const [library, setLibrary] = useState({ genres: [], artists: [] }) // from the catalog
 
-  // Step 6: pre-fill from Spotify when logged in.
+  // Step 6: pre-fill from Spotify when logged in: the top few genres and
+  // artists start chosen, the rest are offered as suggestions.
   useEffect(() => {
     if (!loadTaste) return
     loadTaste()
       .then((t) => {
-        setGenres((g) => g || t.genres.join(', '))
-        setArtists(t.artists)
+        setTop(t)
+        setGenres((g) => (g.length ? g : t.genres.slice(0, 4)))
+        setArtists((a) => (a.length ? a : t.artists.slice(0, 4)))
       })
       .catch(() => {})
   }, [loadTaste])
+
+  // Genre autocomplete and (without Spotify) artist search use the catalog.
+  useEffect(() => {
+    loadCatalog()
+      .then((c) => {
+        const count = (key) => {
+          const n = {}
+          for (const s of c.songs) for (const v of String(s[key] || '').split(',')) {
+            const k = v.trim()
+            if (k && k !== 'unknown') n[k] = (n[k] || 0) + 1
+          }
+          return Object.keys(n).sort((a, b) => n[b] - n[a])
+        }
+        setLibrary({ genres: count('genre'), artists: count('artist') })
+      })
+      .catch(() => {})
+  }, [])
 
   // The aura sits on the chosen mood, and leans toward the goal once one is picked.
   useAura(mood || RESTING, goal && ROUTES[goal] ? ROUTES[goal].end : mood || RESTING)
 
   const rec = mood ? recommendGoal(mood) : null
-  const ready = mood && goal && ROUTES[goal] && !busy
+  // FR-2: the yes/no safety question has no default, so it must be answered.
+  const answered = wellbeingAnswered(wellbeing)
+  const ready = mood && goal && ROUTES[goal] && answered && !busy
 
   function submit(e) {
     e.preventDefault()
@@ -54,8 +79,9 @@ export default function Questionnaire({ onSubmit, loadTaste, busy }) {
       goal,
       texture,
       length,
-      genres: genres.split(',').map((g) => g.trim()).filter(Boolean),
-      consent,
+      genres,
+      artists,
+      similar: similar && artists.length > 0,
     })
   }
 
@@ -143,33 +169,27 @@ export default function Questionnaire({ onSubmit, loadTaste, busy }) {
 
         <fieldset className="step">
           <legend>6. Genres and artists</legend>
-          <label className="field">
-            <span>Genres (comma separated)</span>
-            <input
-              className="input"
-              name="genres"
-              autoComplete="off"
-              value={genres}
-              onChange={(e) => setGenres(e.target.value)}
-              placeholder="e.g. indie folk, classical"
-            />
-          </label>
-          {artists.length > 0 && <p className="muted">Your top artists on Spotify: {artists.join(', ')}</p>}
-        </fieldset>
-
-        <fieldset className="step">
-          <legend>Pilot study (optional)</legend>
-          <label className="check">
-            <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} /> I agree to take
-            part in the Muiso mood pilot. My before and after mood ratings are recorded on this device to compare
-            sessions. This is a small feasibility pilot, not a clinical trial.
-          </label>
+          <p className="muted">Optional. Songs that match lead the playlist when they fit your mood path.</p>
+          <TastePicker
+            genres={genres}
+            onGenres={setGenres}
+            artists={artists}
+            onArtists={setArtists}
+            similar={similar}
+            onSimilar={setSimilar}
+            vocab={library.genres}
+            topGenres={top.genres}
+            topArtists={top.artists}
+            localArtists={library.artists}
+            searchArtists={searchArtists}
+            similarArtists={similarArtists}
+          />
         </fieldset>
 
         <div className="submit-bar">
           {!ready && !busy && (
             <p className="muted">
-              Still needed: {[!mood && 'mood', !goal && 'goal'].filter(Boolean).join(', ')}
+              Still needed: {[!mood && 'mood', !answered && 'the safety question', !goal && 'goal'].filter(Boolean).join(', ')}
             </p>
           )}
           <button type="submit" className="btn btn-primary" disabled={!ready}>

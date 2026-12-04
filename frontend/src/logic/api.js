@@ -4,7 +4,7 @@
 import { LENGTH_TOLERANCE_MIN, ROUTES } from '../config.js'
 import { loadCatalog, withMood } from './catalog.js'
 import { orderPlaylist } from './planner.js'
-import { calmScore, genreMatch } from './scoring.js'
+import { artistMatch, calmScore, genreMatch, leadArtist } from './scoring.js'
 import { chooseModel, estimateMood, intensity } from './mood.js'
 
 // Distance from a song to the straight segment start -> goal in mood space.
@@ -17,6 +17,30 @@ function distToSegment(song, a, b) {
 }
 
 const RECENT_PENALTY = 0.5
+
+// FR-3 live lyrics: songs per request (the lyrics server's MAX_TRACKS) and the
+// most requests one playlist makes: the first shortlist, then gap-closing passes.
+const LYRIC_BATCH = 40
+const LYRIC_PASSES = 4
+
+// Variety: one copy of each song. "Song - Remastered 2011", "Song (Live)" and
+// "Song" by the same lead artist are the same song; the first one seen (the
+// user's own copy, since personal songs lead the pool) is kept.
+const songKey = (s) => `${String(s.title || '').toLowerCase().replace(/\s+-\s+.*$/, '').replace(/[([].*?[)\]]/g, '').replace(/[^a-z0-9]+/g, ' ').trim()}|${leadArtist(s)}`
+export function dedupeSongs(songs) {
+  const seen = new Set()
+  return songs.filter((s) => {
+    const k = songKey(s)
+    if (seen.has(k)) return false
+    seen.add(k)
+    return true
+  })
+}
+
+const artistNames = (artists) => (artists || []).map((a) => (typeof a === 'string' ? a : a?.name)).filter(Boolean)
+
+/** FR-3 taste match, 0 or 1: one of the user's chosen genres or chosen artists. */
+const tasteMatch = (s, answers) => Math.max(genreMatch(s, answers.genres || []), artistMatch(s, artistNames(answers.artists)))
 
 const minutes = (songs) => songs.reduce((s, x) => s + x.duration_min, 0)
 
@@ -46,10 +70,12 @@ const nearest = (pool, point) => pool.reduce((m, s) => Math.min(m, Math.hypot(s.
 /** Personal songs in the order the user's familiarity answer asks for (texture step 4). */
 function personalTiers(personal, familiarity) {
   const top = personal.filter((s) => s.source === 'top')
+  const saved = personal.filter((s) => s.source === 'saved')
   const artist = personal.filter((s) => s.source === 'artist')
   const genre = personal.filter((s) => s.source === 'genre')
-  if (familiarity === 'familiar') return [top, artist, genre]
-  if (familiarity === 'new') return [genre, artist] // genre-first: new artists in genres they like
+  const similar = personal.filter((s) => s.source === 'similar')
+  if (familiarity === 'familiar') return [top, saved, artist, [...genre, ...similar]]
+  if (familiarity === 'new') return [[...similar, ...genre], artist] // new artists like theirs, and in genres they like
   return [personal]
 }
 
@@ -62,8 +88,7 @@ const nearestSongs = (pool, point, n) =>
 /** Does a catalog song fit the user's taste: one of their artists, or one of their genres? */
 function matchesTaste(song, taste) {
   if (!taste) return false
-  const artist = (song.artist || '').toLowerCase()
-  if (taste.artists?.some((a) => a && artist.includes(a.toLowerCase()))) return true
+  if (artistMatch(song, taste.artists)) return true
   return genreMatch(song, taste.genres || []) === 1
 }
 
@@ -110,13 +135,18 @@ function blendPool(tiers, catalogAll, start, goal, length, tol, taste) {
  * options.personal = songs from the user's Spotify listening (spotify.tasteExplorer).
  * options.rand = random source (e.g. Math.random) for variety between sessions; null = deterministic.
  * options.recent = song_ids from the user's recent sessions, picked less often.
+ * options.recentArtists = lead artists (lowercase) from recent sessions, drawn last among near-equal songs.
  * options.onStage(stage) = progress for the load screen: 'lyrics', then 'ordering'.
+ * options.totalBudgetMs = stop lyric passes after this long (NFR-1: playlist within 60 s).
+ * result.lyrics = { asked, scored, offline, passes, unchecked, unread }: unchecked = the
+ * user's songs in the playlist never sent for lyric scoring (budget ran out);
+ * unread = sent, but Genius had no usable lyrics (not found, non-English, error).
  * Returns { playlist, start, goal, elapsedMs, catalogSource, catalogSize, personalSize, ... }.
  */
-export async function generatePlaylist(answers, { personal = [], scoreLyrics = null, expand = null, taste = null, budgetMs = 35000, rand = null, recent = [], onStage = () => {} } = {}) {
+export async function generatePlaylist(answers, { personal = [], scoreLyrics = null, expand = null, taste = null, budgetMs = 35000, totalBudgetMs = 55000, rand = null, recent = [], recentArtists = [], onStage = () => {} } = {}) {
   const t0 = performance.now()
   let lyrics = { asked: 0, scored: 0, offline: false }
-  const vary = { rand, recent: new Set(recent) }
+  const vary = { rand, recent: new Set(recent), recentArtists: new Set(recentArtists) }
   let first = await buildPlaylist(answers, personal, taste, vary)
 
   // Keep searching the user's listening until their songs cover the path, or
@@ -132,21 +162,42 @@ export async function generatePlaylist(answers, { personal = [], scoreLyrics = n
   }
 
   // FR-3 live lyrics: score the user's songs nearest the path, fold the scores
-  // into their mood, drop self-harm themes, and rebuild once.
+  // into their mood, drop self-harm themes, and rebuild.
   if (scoreLyrics && personal.length) {
-    const shortlist = first.candidates
-      .filter((s) => s.source && !s.lyricsChecked)
+    const asked = new Set() // sent this request: never re-sent, so the loop always ends
+    const unchecked = (list) => list.filter((s) => s.source && !s.lyricsChecked && !asked.has(s.spotify_id))
+    lyrics = { ...lyrics, passes: 0 }
+    // One request to the lyrics server, then a rebuild. False = no answer.
+    const pass = async (songs) => {
+      songs.forEach((s) => asked.add(s.spotify_id))
+      const timeoutMs = Math.max(1000, t0 + totalBudgetMs - performance.now())
+      const scores = await scoreLyrics(songs, { timeoutMs })
+      lyrics.asked += songs.length
+      lyrics.scored += Object.values(scores).filter((x) => x.status === 'scored').length
+      lyrics.passes++
+      if (Object.keys(scores).length === 0) return false
+      personal = withLyrics(personal, scores, first.catalog.meta?.mood_model, first.catalog.meta?.mood_model_no_llm)
+      first = await buildPlaylist(answers, personal, taste, vary)
+      return true
+    }
+    const shortlist = unchecked(first.candidates)
       .sort((a, b) => distToSegment(a, first.start, first.goal) - distToSegment(b, first.start, first.goal))
-      .slice(0, 40)
+      .slice(0, LYRIC_BATCH)
     if (shortlist.length) {
       onStage('lyrics')
-      const scores = await scoreLyrics(shortlist)
-      lyrics = { asked: shortlist.length, scored: Object.values(scores).filter((x) => x.status === 'scored').length, offline: Object.keys(scores).length === 0 }
-      if (!lyrics.offline) {
-        personal = withLyrics(personal, scores, first.catalog.meta?.mood_model, first.catalog.meta?.mood_model_no_llm)
-        first = await buildPlaylist(answers, personal, taste, vary)
+      lyrics.offline = !(await pass(shortlist))
+      // Safety: dropping self-harm songs and moving moods can pull songs from
+      // outside the shortlist into the rebuilt playlist, unchecked. Check
+      // those and rebuild until every song of theirs in it has been checked,
+      // or the passes or the time budget run out. Most hit the cache by now.
+      while (!lyrics.offline && lyrics.passes < LYRIC_PASSES && performance.now() - t0 < totalBudgetMs) {
+        const gap = unchecked(first.playlist)
+        if (!gap.length || !(await pass(gap.slice(0, LYRIC_BATCH)))) break
       }
     }
+    const mine = first.playlist.filter((s) => s.source)
+    lyrics.unchecked = mine.filter((s) => !s.lyricsChecked).length
+    lyrics.unread = mine.filter((s) => s.lyricsChecked && s.lyricStatus && !['scored', 'instrumental'].includes(s.lyricStatus)).length
   }
   onStage('ordering')
   const { playlist, start, goal, catalog } = first
@@ -169,8 +220,10 @@ export function withLyrics(personal, scores, model, fallback = null) {
     const r = scores[s.spotify_id]
     if (!r) return [s]
     if ((r.flags || '').includes('self_harm')) return []
-    if (r.status === 'instrumental') return [{ ...s, instrumental: true, lyricsChecked: true }]
-    if (r.status !== 'scored' || !s.features) return [{ ...s, lyricsChecked: true }]
+    // lyricsChecked = sent and answered (not re-sent); lyricStatus says whether
+    // the lyrics were actually read ('scored') or not (not_found, error, ...).
+    if (r.status === 'instrumental') return [{ ...s, instrumental: true, lyricsChecked: true, lyricStatus: r.status }]
+    if (r.status !== 'scored' || !s.features) return [{ ...s, lyricsChecked: true, lyricStatus: r.status }]
     const lyric = {
       lyric_valence: r.lyric_valence, lyric_arousal: r.lyric_arousal, emotions: r.emotions,
       llm_valence: r.llm_valence, llm_arousal: r.llm_arousal,
@@ -179,12 +232,12 @@ export function withLyrics(personal, scores, model, fallback = null) {
     const mood = estimateMood(input, chooseModel(input, model, fallback)) || s.mood
     return [withMood({
       ...s, ...lyric, lyric_theme: r.lyric_theme || null, mood_tags: r.mood_tags || null, flags: r.flags,
-      instrumental: false, lyricsChecked: true, mood,
+      instrumental: false, lyricsChecked: true, lyricStatus: r.status, mood,
     })]
   })
 }
 
-async function buildPlaylist(answers, personal, taste, { rand = null, recent = new Set() } = {}) {
+async function buildPlaylist(answers, personal, taste, { rand = null, recent = new Set(), recentArtists = new Set() } = {}) {
   const route = ROUTES[answers.goal]
   const start = answers.mood // iso principle: start where the user actually is
   const goal = route.end
@@ -211,9 +264,10 @@ async function buildPlaylist(answers, personal, taste, { rand = null, recent = n
     if (minutes(corridor(f, start, goal, length)) >= length + LENGTH_TOLERANCE_MIN) pool = f
   }
 
-  // Genre preference: soft filter, same rule.
-  if (answers.genres?.length) {
-    const f = pool.filter((s) => genreMatch(s, answers.genres))
+  // Genre and artist preference: soft filter, same rule. A song by an artist
+  // the user picked stays even if its genre tag doesn't match.
+  if (answers.genres?.length || answers.artists?.length) {
+    const f = pool.filter((s) => tasteMatch(s, answers))
     if (minutes(corridor(f, start, goal, length)) >= length + LENGTH_TOLERANCE_MIN) pool = f
   }
 
@@ -229,14 +283,15 @@ async function buildPlaylist(answers, personal, taste, { rand = null, recent = n
   let covered = tiers.length === 0 // nothing personal to search further for
   if (tiers.length) ({ pool, covered } = blendPool(tiers, pool, start, goal, length, LENGTH_TOLERANCE_MIN, taste))
 
-  const candidates = corridor(pool, start, goal, length).map((s) => ({ ...s, calm_score: calmScore(s) }))
+  const candidates = corridor(dedupeSongs(pool), start, goal, length).map((s) => ({ ...s, calm_score: calmScore(s) }))
   // FR-3 scoring: within each slice of the path, prefer the song whose calm
   // score suits the direction of travel (calmer when the goal is lower energy
   // than now, livelier when it is higher) and that matches the user's genres.
   const direction = Math.sign(start[1] - goal[1]) // +1 calming, -1 energising
   // Variety: songs from the user's last few sessions lose RECENT_PENALTY, more
   // than the pick margin, so they only come back when nothing else fits.
-  const quality = (s) => direction * s.calm_score + 0.3 * genreMatch(s, answers.genres || []) - (recent.has(s.song_id) ? RECENT_PENALTY : 0)
-  const playlist = orderPlaylist(candidates, start, goal, length, { quality, rand })
+  // The 0.3 taste term is the genre-match term, now also earned by a chosen artist.
+  const quality = (s) => direction * s.calm_score + 0.3 * tasteMatch(s, answers) - (recent.has(s.song_id) ? RECENT_PENALTY : 0)
+  const playlist = orderPlaylist(candidates, start, goal, length, { quality, rand, artistOf: leadArtist, recentArtists })
   return { playlist, candidates, start, goal, catalog, covered }
 }

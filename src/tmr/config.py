@@ -5,7 +5,9 @@ Valence = how pleasant, arousal = how energetic.
 """
 
 # Distress rule (FR-2, UT-1). Question 2 has three 1-10 responses: the stress
-# slider plus two wellbeing sliders (1 = No, 10 = Yes). The crisis screen
+# slider plus two wellbeing items (1 = No, 10 = Yes). The "unable to cope or
+# keep yourself safe" item is a plain yes/no question scored No = 1, Yes = 10,
+# so a Yes alone always meets the single-item threshold. The crisis screen
 # shows when their sum reaches DISTRESS_SUM_THRESHOLD or any single response
 # reaches DISTRESS_ITEM_THRESHOLD. Both thresholds are inclusive.
 DISTRESS_SUM_THRESHOLD = 21

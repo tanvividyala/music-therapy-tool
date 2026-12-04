@@ -38,8 +38,9 @@ export function Login({ onSpotify, onDemo, error }) {
           <p className="muted">Spotify login is not configured for this build (no VITE_SPOTIFY_CLIENT_ID).</p>
         )}
         <p className="muted">
-          Muiso asks Spotify only for: {SPOTIFY_SCOPES.join(', ')} (saving playlists you ask for, and reading your top
-          artists to suggest genres).
+          Muiso asks Spotify only for: {SPOTIFY_SCOPES.join(', ')} (saving playlists you ask for, reading your top
+          artists to suggest genres, and reading your Liked Songs to build playlists from music you know. Muiso never
+          changes your library).
         </p>
       </div>
       <div className="login-field">

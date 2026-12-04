@@ -2,9 +2,10 @@
 // playlists built from the user's own Spotify listening.
 import { describe, expect, it } from 'vitest'
 import { ROUTES } from '../config.js'
-import { generatePlaylist, withLyrics } from './api.js'
+import { dedupeSongs, generatePlaylist, withLyrics } from './api.js'
 import { chooseModel, estimateMood, featureRow, genreBucket, intensity } from './mood.js'
 import { distance, explain, orderPlaylist } from './planner.js'
+import { artistMatch, genreMatch } from './scoring.js'
 
 const QUIET_ACOUSTIC_MINOR = { energy: 0.15, valence: 0.2, acousticness: 0.9, loudness: -22, mode: 0 }
 const LOUD_BRIGHT_MAJOR = { energy: 0.9, valence: 0.85, acousticness: 0.05, loudness: -4, mode: 1 }
@@ -229,5 +230,146 @@ describe('FR-3 playlists from the user\'s listening', () => {
   it('explanations say why a personal song was picked', () => {
     const s = { bpm: 70, valence: 0, arousal: 0, source: 'top', instrumental: false }
     expect(explain(s, 'match', [0, 0], [0.4, -0.4])).toMatch(/from your top tracks/)
+  })
+
+  it('explanations name chosen and similar artists', () => {
+    const s = { bpm: 70, valence: 0, arousal: 0, instrumental: false }
+    expect(explain({ ...s, source: 'artist', picked: true }, 'match', [0, 0], [0.4, -0.4])).toMatch(/by an artist you chose/)
+    expect(explain({ ...s, source: 'similar', similarTo: 'Bon Iver' }, 'match', [0, 0], [0.4, -0.4])).toMatch(/similar to Bon Iver/)
+  })
+})
+
+describe('Variety and taste matching', () => {
+  const seeded = (seed) => () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646
+
+  it('spreads artists out among near-equal picks and keeps UT-3', () => {
+    const start = [-0.4, 0.6], goal = [0.4, -0.4]
+    // Five artists, each spread along the whole path, so every slice has a choice.
+    const pool = Array.from({ length: 100 }, (_, i) => {
+      const t = i / 99
+      return { song_id: i, artist: `Artist ${i % 5}`, valence: start[0] + t * 0.8, arousal: start[1] - t, duration_min: 3, bpm: 80, calm_score: 0 }
+    })
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const pl = orderPlaylist(pool, start, goal, 30, { quality: () => 0, rand: seeded(seed) })
+      for (let i = 1; i < pl.length; i++) expect(distance(pl[i], goal)).toBeLessThanOrEqual(distance(pl[i - 1], goal))
+      // 10 songs, 5 artists: every artist used before any repeats, so at most 2 each.
+      const counts = {}
+      for (const t of pl) counts[t.artist] = (counts[t.artist] || 0) + 1
+      expect(Math.max(...Object.values(counts))).toBeLessThanOrEqual(Math.ceil(pl.length / 5))
+    }
+  })
+
+  it('draws recently heard artists last among near-equal picks', () => {
+    const start = [-0.4, 0.6], goal = [0.4, -0.4]
+    const pool = Array.from({ length: 100 }, (_, i) => {
+      const t = i / 99
+      return { song_id: i, artist: i % 2 ? 'old' : `new ${i}`, valence: start[0] + t * 0.8, arousal: start[1] - t, duration_min: 3, bpm: 80 }
+    })
+    const pl = orderPlaylist(pool, start, goal, 30, { quality: () => 0, rand: seeded(7), recentArtists: new Set(['old']) })
+    expect(pl.filter((t) => t.artist === 'old').length).toBe(0)
+  })
+
+  it('keeps one copy of remasters and live versions', () => {
+    const songs = [
+      { song_id: 1, title: 'Holocene', artist: 'Bon Iver' },
+      { song_id: 2, title: 'Holocene - Remastered 2021', artist: 'Bon Iver' },
+      { song_id: 3, title: 'Holocene (Live)', artist: 'Bon Iver, Someone' },
+      { song_id: 4, title: 'Holocene', artist: 'A Cover Band' },
+    ]
+    expect(dedupeSongs(songs).map((s) => s.song_id)).toEqual([1, 4])
+  })
+
+  it('genre match ignores songs with no genre and treats hyphens as spaces', () => {
+    expect(genreMatch({ genre: '' }, ['rock'])).toBe(0)
+    expect(genreMatch({ genre: 'unknown' }, ['rock'])).toBe(0)
+    expect(genreMatch({ genre: 'Hip-Hop' }, ['hip hop'])).toBe(1)
+    expect(genreMatch({ genre: 'indie rock' }, ['rock'])).toBe(1)
+    expect(genreMatch({ genre: 'jazz' }, ['rock'])).toBe(0)
+  })
+
+  it('artist match is by credited name, not substring', () => {
+    expect(artistMatch({ artist: 'Phoebe Bridgers, Bon Iver' }, ['bon iver'])).toBe(1)
+    expect(artistMatch({ artist: 'Ravel' }, ['Ra'])).toBe(0)
+  })
+
+  it('chosen artists lead the playlist like chosen genres do', async () => {
+    const songs = history().map((s, i) => ({ ...s, artist: i % 4 === 0 ? 'Favourite' : `Other ${i}`, genre: 'jazz' }))
+    const base = await generatePlaylist(calm(''), { personal: songs })
+    const picked = await generatePlaylist({ ...calm(''), artists: [{ name: 'Favourite' }] }, { personal: songs })
+    const share = (p) => p.filter((t) => t.artist === 'Favourite').length
+    expect(share(picked.playlist)).toBeGreaterThan(share(base.playlist))
+  })
+})
+
+describe('FR-3 Liked Songs (user-library-read)', () => {
+  const withSaved = () => history().map((s, i) => ({ ...s, source: ['top', 'saved', 'artist'][i % 3] }))
+
+  it('familiar uses Liked Songs and explains them; new never does', async () => {
+    // Top tracks only at the high-energy start, so the calm end must come from Liked Songs.
+    const lib = withSaved().filter((s) => s.source !== 'top' || s.arousal > 0.3)
+    const fam = await generatePlaylist(calm('familiar'), { personal: lib })
+    const saved = fam.playlist.filter((t) => t.source === 'saved')
+    expect(saved.length).toBeGreaterThan(0)
+    for (const t of saved) expect(t.explanation).toContain('Liked Songs')
+    const fresh = await generatePlaylist(calm('new'), { personal: withSaved() })
+    expect(fresh.playlist.some((t) => t.source === 'saved' || t.source === 'top')).toBe(false)
+  })
+
+  it('counts Liked Songs as the user\'s own music', async () => {
+    const res = await generatePlaylist(calm(''), { personal: withSaved() })
+    expect(res.fromYou).toBe(res.playlist.length)
+  })
+})
+
+describe('FR-3 safety: every song of theirs in the playlist gets a lyric check', () => {
+  // Three copies of the listening history (distinct titles), so plenty of
+  // songs sit near the path beyond the first 40-song lyric shortlist.
+  const big = () => [0, 1, 2].flatMap((k) => history().map((s) => ({
+    ...s, song_id: `${s.song_id}-${k}`, spotify_id: `${s.spotify_id}-${k}`, title: `${s.title} v${k}`, artist: `Artist ${k}-${s.spotify_id}`,
+  })))
+  // Lyrics server stub: flags everything in the first request as self-harm,
+  // so the rebuild has to reach for songs outside the shortlist.
+  const server = () => {
+    const calls = []
+    const flagged = new Set()
+    const score = async (songs) => {
+      calls.push(songs.map((s) => s.spotify_id))
+      return Object.fromEntries(songs.map((s) => {
+        if (calls.length === 1) { flagged.add(s.spotify_id); return [s.spotify_id, { status: 'scored', flags: 'self_harm' }] }
+        return [s.spotify_id, { status: 'not_found' }]
+      }))
+    }
+    return { calls, flagged, score }
+  }
+
+  it('checks songs the rebuild pulls in from outside the shortlist', async () => {
+    const srv = server()
+    const res = await generatePlaylist(calm(''), { personal: big(), scoreLyrics: srv.score })
+    expect(srv.calls.length).toBeGreaterThan(1)
+    expect(srv.calls[0].length).toBeLessThanOrEqual(40)
+    const mine = res.playlist.filter((t) => t.source)
+    expect(mine.length).toBeGreaterThan(0)
+    for (const t of mine) expect(t.lyricsChecked).toBe(true)
+    expect(res.playlist.some((t) => srv.flagged.has(t.spotify_id))).toBe(false)
+    expect(res.lyrics.unchecked).toBe(0)
+    expect(res.lyrics.unread).toBe(mine.length) // all 'not_found' after the first pass
+    // No song is sent twice.
+    const sent = srv.calls.flat()
+    expect(new Set(sent).size).toBe(sent.length)
+  })
+
+  it('reports unchecked songs when the time budget runs out', async () => {
+    const srv = server()
+    const res = await generatePlaylist(calm(''), { personal: big(), scoreLyrics: srv.score, totalBudgetMs: 0 })
+    expect(srv.calls.length).toBe(1)
+    expect(res.lyrics.unchecked).toBeGreaterThan(0)
+    expect(res.playlist.some((t) => srv.flagged.has(t.spotify_id))).toBe(false)
+  })
+
+  it('stops after one request when the lyrics server is offline', async () => {
+    let calls = 0
+    const res = await generatePlaylist(calm(''), { personal: big(), scoreLyrics: async () => { calls++; return {} } })
+    expect(calls).toBe(1)
+    expect(res.lyrics.offline).toBe(true)
   })
 })

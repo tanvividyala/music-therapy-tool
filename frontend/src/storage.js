@@ -30,11 +30,15 @@ export function saveSession(u, session) {
   write(u, 'sessions', [...all, session])
 }
 
+export function deleteSession(u, sessionId) {
+  write(u, 'sessions', getSessions(u).filter((s) => s.session_id !== sessionId))
+}
+
 export function updateSession(u, sessionId, patch) {
   write(u, 'sessions', getSessions(u).map((s) => (s.session_id === sessionId ? { ...s, ...patch } : s)))
 }
 
-/** FR-6: blinded, random condition order. First pilot session gets a random
+/** SHELVED (FR-6, unused by the app for now): blinded, random condition order. First pilot session gets a random
  * condition; the second gets the other one. The user is never told which. */
 export function nextCondition(u) {
   const done = getSessions(u).filter((s) => s.consent && s.condition && !s.crisis_shown)

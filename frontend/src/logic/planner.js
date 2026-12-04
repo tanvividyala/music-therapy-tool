@@ -59,7 +59,11 @@ function lyricPhrase(song) {
 function sourcePhrase(song) {
   if (song.gapFill) return ' from outside your listening (none of your songs reached this mood)'
   if (song.source === 'top') return ' from your top tracks'
+  if (song.source === 'saved') return ' from your Liked Songs'
+  if (song.source === 'artist' && song.picked) return ' by an artist you chose'
   if (song.source === 'artist') return ' by one of your top artists'
+  if (song.source === 'similar' && song.similarTo) return ` by an artist similar to ${song.similarTo}`
+  if (song.source === 'similar') return ' by an artist similar to ones you chose'
   if (song.source === 'genre' && song.genre) return ` from ${song.genre}, a genre you listen to`
   return ''
 }
@@ -99,7 +103,21 @@ const END_SLACK = 0.1
 
 const randomOf = (list, rand) => list[Math.min(list.length - 1, Math.floor(rand() * list.length))]
 
-export function orderPlaylist(candidates, start, goal, length, { quality = null, rand = null } = {}) {
+// Variety between near-equal songs (rand given): among the songs a slot may
+// draw from, prefer the artist used least in this playlist so far, then one
+// not heard in recent sessions. Only the random tie-break changes; which songs
+// count as near-equal (PICK_MARGIN, END_SLACK) and the iso order do not.
+function freshest(list, artistOf, used, recentArtists) {
+  const uses = (s) => used.get(artistOf(s)) || 0
+  const least = Math.min(...list.map(uses))
+  const rare = list.filter((s) => uses(s) === least)
+  const notRecent = rare.filter((s) => !recentArtists.has(artistOf(s)))
+  return notRecent.length ? notRecent : rare
+}
+
+const defaultArtistOf = (s) => String(s.artist || '').toLowerCase()
+
+export function orderPlaylist(candidates, start, goal, length, { quality = null, rand = null, artistOf = defaultArtistOf, recentArtists = new Set() } = {}) {
   const pool = [...candidates].sort((a, b) => distance(b, goal) - distance(a, goal))
   const n = pool.length
   if (n === 0) return []
@@ -123,6 +141,14 @@ export function orderPlaylist(candidates, start, goal, length, { quality = null,
   // Variety at the ends: any song in the first (last) slice that is nearly as
   // close to the start (goal) as the closest one can open (close) the session.
   // Slices don't overlap, so distance to the goal still never increases.
+  const used = new Map() // artist -> times already in this playlist (variety, rand only)
+  const artistAt = (j) => artistOf(pool[j])
+  const drawFresh = (ties) => {
+    const j = randomOf(freshest(ties, artistAt, used, recentArtists), rand)
+    if (artistAt(j)) used.set(artistAt(j), (used.get(artistAt(j)) || 0) + 1)
+    return j
+  }
+
   if (rand && chosen.length >= 2) {
     const score = (j) => (quality ? quality(pool[j]) : 0)
     const ends = [[0, bounds[1] - 1, start], [bounds[last], n - 1, goal]]
@@ -131,7 +157,7 @@ export function orderPlaylist(candidates, start, goal, length, { quality = null,
       const near = Math.min(...slice.map((j) => distance(pool[j], point)))
       const ties = slice.filter((j) => distance(pool[j], point) <= near + END_SLACK)
       const best = Math.max(...ties.map(score))
-      return randomOf(ties.filter((j) => score(j) >= best - PICK_MARGIN), rand)
+      return drawFresh(ties.filter((j) => score(j) >= best - PICK_MARGIN))
     })
     chosen[0] = first
     chosen[last] = end
@@ -148,7 +174,7 @@ export function orderPlaylist(candidates, start, goal, length, { quality = null,
         if (!slice.length) return c
         const score = (j) => (quality ? quality(pool[j]) : 0)
         const best = Math.max(...slice.map(score))
-        return randomOf(slice.filter((j) => score(j) >= best - PICK_MARGIN), rand)
+        return drawFresh(slice.filter((j) => score(j) >= best - PICK_MARGIN))
       }
       let best = c
       for (let j = lo; j <= hi; j++) if (quality(pool[j]) > quality(pool[best])) best = j
@@ -180,7 +206,7 @@ export function orderPlaylist(candidates, start, goal, length, { quality = null,
   })
 }
 
-/** FR-6 pilot "shuffled" condition: same tracks, random order. */
+/** SHELVED (FR-6): pilot "shuffled" condition: same tracks, random order. Unused by the app for now. */
 export function shuffled(playlist, rand = Math.random) {
   const out = [...playlist]
   for (let i = out.length - 1; i > 0; i--) {

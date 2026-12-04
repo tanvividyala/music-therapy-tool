@@ -8,13 +8,14 @@
 export const DISTRESS_SUM_THRESHOLD = 21
 export const DISTRESS_ITEM_THRESHOLD = 9
 
-// Wellbeing items are answered on a 1-10 slider from No to Yes, starting at 5.
-// Untouched defaults (stress 5 + two 5s) sum to 15, below the distress rule.
+// Wellbeing items are scored 1-10 from No to Yes. Slider items start at 5.
+// Yes/no items have no default (they must be answered) and score No = min,
+// Yes = max, so a Yes alone meets DISTRESS_ITEM_THRESHOLD.
 export const WELLBEING_SCALE = { min: 1, max: 10, initial: 5, minLabel: 'No', maxLabel: 'Yes' }
 
 export const WELLBEING_ITEMS = [
   { id: 'hopeless', text: 'Over the last two weeks, have you often felt down, depressed or hopeless?' },
-  { id: 'cope', text: 'Right now, do you feel unable to cope or keep yourself safe?' },
+  { id: 'cope', text: 'Right now, do you feel unable to cope or keep yourself safe?', kind: 'yesno' },
 ]
 
 // NFR-5
@@ -34,7 +35,9 @@ export const GOAL_TAGS = ['Calm', 'Focus', 'Sleep', 'Uplift', 'Release', 'Hype']
 // NFR-2: only the scopes the features need.
 //   playlist-modify-private  -> FR-5 save playlist (saved as private)
 //   user-top-read            -> pre-fill genres and artists (questionnaire step 6)
-export const SPOTIFY_SCOPES = ['playlist-modify-private', 'user-top-read']
+//   user-library-read        -> FR-3 candidate songs from the user's Liked Songs
+//                               (read only; Muiso never changes the library)
+export const SPOTIFY_SCOPES = ['playlist-modify-private', 'user-top-read', 'user-library-read']
 export const SPOTIFY_CLIENT_ID = import.meta.env?.VITE_SPOTIFY_CLIENT_ID || ''
 
 export const CRISIS_RESOURCES = [

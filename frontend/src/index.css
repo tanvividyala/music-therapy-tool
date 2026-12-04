@@ -159,6 +159,74 @@ button.link:hover { color: var(--color-ink); text-decoration: underline; text-de
 .input::placeholder { color: var(--color-muted); }
 .input:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -1px; }
 
+/* ---------- Taste picker (questionnaire step 6) ---------- */
+
+.taste { display: grid; gap: var(--space-lg); max-width: 40rem; }
+.taste-part { display: grid; gap: var(--space-sm); }
+.picked {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-height: 36px;
+  padding-inline: var(--space-sm) var(--space-3xs);
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+  color: var(--color-accent-ink);
+}
+.picked:has(.picked-img) { padding-inline-start: var(--space-3xs); }
+.picked-img { width: 28px; height: 28px; flex: none; border-radius: 50%; object-fit: cover; background: var(--color-paper-2); }
+.picked-x {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  font-size: 1.1em;
+  line-height: 1;
+  cursor: pointer;
+}
+.picked-x:hover { background: color-mix(in oklab, currentColor 18%, transparent); }
+.picked-x:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 1px; }
+
+.combo { position: relative; max-width: 32rem; }
+.combo-list {
+  position: absolute;
+  z-index: 20;
+  inset-inline: 0;
+  top: calc(100% + var(--space-3xs));
+  max-height: 18rem;
+  overflow-y: auto;
+  margin: 0;
+  padding: var(--space-3xs);
+  list-style: none;
+  border: 1px solid var(--color-field-edge);
+  border-radius: var(--radius-control);
+  background: var(--color-paper);
+  box-shadow: 0 8px 24px color-mix(in oklab, var(--color-ink) 14%, transparent);
+}
+.combo-list li { padding: var(--space-xs) var(--space-sm); border-radius: calc(var(--radius-control) - 2px); cursor: pointer; color: var(--color-ink); }
+.combo-list li.is-active { background: var(--color-paper-2); }
+.combo-artist { display: flex; align-items: center; gap: var(--space-sm); }
+.combo-artist .muted { margin-inline-start: auto; }
+
+.suggest-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); }
+.suggest {
+  min-height: 32px;
+  padding: var(--space-3xs) var(--space-sm);
+  border: 1px dashed var(--color-field-edge);
+  border-radius: var(--radius-pill);
+  background: none;
+  color: var(--color-ink-2);
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+.suggest:hover:not(:disabled) { border-style: solid; border-color: var(--color-ink-2); color: var(--color-ink); }
+.suggest:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.suggest:disabled { opacity: 0.5; cursor: not-allowed; }
+
 /* ---------- Mood grid ---------- */
 
 .moodgrid { display: grid; justify-items: center; gap: var(--space-xs); width: 100%; max-width: 400px; }
@@ -507,4 +575,30 @@ button.link:hover { color: var(--color-ink); text-decoration: underline; text-de
   color: var(--color-ink-2);
   font-size: var(--text-xs);
   line-height: 1.6;
+}
+
+/* ---------- History ---------- */
+
+.history { display: grid; gap: var(--space-lg); max-width: 52rem; }
+.history-head { display: grid; gap: var(--space-xs); }
+.history-empty { display: grid; gap: var(--space-sm); justify-items: start; }
+.history-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.history-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-md);
+  padding: var(--space-md) 0;
+  border-top: var(--rule-hair) solid var(--color-rule);
+}
+.history-item:last-child { border-bottom: var(--rule-hair) solid var(--color-rule); }
+.history-swatch { display: inline-flex; }
+.history-swatch > span { width: 28px; height: 28px; border-radius: 50%; border: 2px solid var(--color-paper); }
+.history-swatch > span + span { margin-inline-start: -10px; }
+.history-main { display: grid; gap: var(--space-3xs); min-width: 0; }
+.history-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-xs); }
+.history-artists { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 40rem) {
+  .history-item { grid-template-columns: auto minmax(0, 1fr); }
+  .history-item .actions { grid-column: 2; }
 }

@@ -1,4 +1,5 @@
-// FR-6: optional post-session debrief and pilot comparison.
+// SHELVED (FR-6): optional post-session debrief and pilot comparison. Not wired
+// into App.jsx until the pilot is finished; kept for later.
 import { useState } from 'react'
 import MoodGrid from '../components/MoodGrid.jsx'
 import WellbeingSliders, { initialWellbeing } from '../components/WellbeingSliders.jsx'

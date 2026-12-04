@@ -18,10 +18,29 @@ export function calmScore(song) {
   return clamp(score, -1, 1)
 }
 
+/** Lowercase, with hyphens/underscores as spaces, so "Hip-Hop" and "hip hop" agree. */
+export const normGenre = (g) => String(g || '').toLowerCase().replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim()
+
 /** Genre match 0..1: 1 if the song's genre is one the user picked. Genre is a
- * single TEXT field in the schema, so this is a simple substring match for now. */
+ * single TEXT field in the schema, so this is a substring match either way
+ * ("indie rock" matches a picked "rock", and the other way round). A song with
+ * no known genre never matches (it used to match everything). */
 export function genreMatch(song, genres) {
   if (!genres || genres.length === 0) return 0
-  const g = (song.genre || '').toLowerCase()
-  return genres.some((x) => g.includes(x.toLowerCase()) || x.toLowerCase().includes(g)) ? 1 : 0
+  const g = normGenre(song.genre)
+  if (!g || g === 'unknown') return 0
+  return genres.some((raw) => {
+    const x = normGenre(raw)
+    return x && (g.includes(x) || x.includes(g))
+  }) ? 1 : 0
+}
+
+/** Lead artist of a song, lowercased: the key for artist variety. */
+export const leadArtist = (song) => String(song.artist || '').split(/,| feat\.| ft\.| & /i)[0].toLowerCase().trim()
+
+/** Does the song belong to one of the artists the user picked (names, case-insensitive)? */
+export function artistMatch(song, artists) {
+  if (!artists || artists.length === 0) return 0
+  const credited = String(song.artist || '').toLowerCase().split(/,| feat\.| ft\.| & /i).map((a) => a.trim())
+  return artists.some((a) => a && credited.includes(String(a).toLowerCase().trim())) ? 1 : 0
 }
