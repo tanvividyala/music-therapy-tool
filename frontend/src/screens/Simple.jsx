@@ -17,6 +17,13 @@ function SpotifyIcon() {
   )
 }
 
+// Why each Spotify scope is requested (NFR-2).
+const SCOPE_PURPOSE = {
+  'playlist-modify-private': 'Saves the playlists you ask for, as private playlists.',
+  'user-top-read': 'Reads your top artists to suggest genres.',
+  'user-library-read': 'Reads your Liked Songs to build playlists from music you know.',
+}
+
 export function Login({ onSpotify, onDemo, error }) {
   useAura(RESTING, RESTING_GOAL)
   return (
@@ -37,14 +44,24 @@ export function Login({ onSpotify, onDemo, error }) {
         {!spotifyConfigured() && (
           <p className="muted">Spotify login is not configured for this build (no VITE_SPOTIFY_CLIENT_ID).</p>
         )}
-        <p className="muted">
-          Muiso asks Spotify only for: {SPOTIFY_SCOPES.join(', ')} (saving playlists you ask for, reading your top
-          artists to suggest genres, and reading your Liked Songs to build playlists from music you know. Muiso never
-          changes your library).
-        </p>
+        {/* NFR-2: the scopes Muiso requests, folded away until asked for. */}
+        <details className="scopes">
+          <summary>What Muiso asks Spotify for</summary>
+          <div className="scopes-body">
+          <ul className="scopes-list">
+            {SPOTIFY_SCOPES.map((scope) => (
+              <li key={scope}>
+                <code>{scope}</code>
+                <span>{SCOPE_PURPOSE[scope]}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="muted">Muiso never changes your library.</p>
+          </div>
+        </details>
       </div>
       <div className="login-field">
-        <MoodGrid />
+        <MoodGrid constellation />
       </div>
     </section>
   )

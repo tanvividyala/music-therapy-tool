@@ -77,6 +77,23 @@ it('FT-1: questionnaire to playlist, session stage changes, end returns to playl
   expect(await screen.findByText(/Your Calm playlist/)).toBeTruthy()
 })
 
+it('FR-3: "How was this calculated?" explains the moods and returns to the playlist', async () => {
+  await toQuestionnaire()
+  clickGrid(78, 52)
+  answerWellbeing(false)
+  fireEvent.click(await screen.findByLabelText(/Calm/))
+  fireEvent.click(screen.getByText('Build my playlist'))
+  expect(await screen.findByText(/Your Calm playlist/)).toBeTruthy()
+  fireEvent.click(screen.getByText('How was this calculated?'))
+  expect(await screen.findByRole('heading', { name: 'How was this calculated?' })).toBeTruthy()
+  // Plain words for everyone, and the exact methods underneath.
+  expect(screen.getByText(/Ridge regression/)).toBeTruthy()
+  expect(screen.getAllByText(/Claude API/).length).toBeGreaterThan(0)
+  expect(screen.getByText(/You started at/)).toBeTruthy()
+  fireEvent.click(screen.getAllByText('Back to playlist')[0])
+  expect(await screen.findByText(/Your Calm playlist/)).toBeTruthy()
+})
+
 it('SHELVED FR-6: the mood pilot is not offered in the app', async () => {
   await toQuestionnaire()
   expect(screen.queryByText(/Pilot study/)).toBeNull()

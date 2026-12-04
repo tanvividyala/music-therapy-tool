@@ -19,6 +19,7 @@ import Questionnaire from './screens/Questionnaire.jsx'
 import Playlist from './screens/Playlist.jsx'
 import Session from './screens/Session.jsx'
 import History from './screens/History.jsx'
+import HowCalculated from './screens/HowCalculated.jsx'
 import { Crisis, Disclaimer, Login } from './screens/Simple.jsx'
 import Loader from './components/Loader.jsx'
 import { ROUTES } from './config.js'
@@ -33,7 +34,6 @@ export default function App() {
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(null) // { stage, from, to, goalName } while a playlist is built
   const [pending, setPending] = useState(null) // { answers, base } while the crisis screen is up (FR-2)
-
   const enter = useCallback((u) => {
     setUser(u)
     setScreen(store.hasAcknowledged(u.id) ? 'questionnaire' : 'disclaimer')
@@ -141,6 +141,7 @@ export default function App() {
         expand: taste ? () => taste.more().catch(() => null) : null,
         taste: taste?.taste,
         scoreLyrics: fetchLyricScores,
+        nudges: store.getNudges(user.id),
         onStage: progress,
       })
       const s = {
@@ -210,7 +211,7 @@ export default function App() {
       <div id="aura" className="aura" aria-hidden="true" data-state="off" />
       {user && (
         <header className="topbar">
-          <span className="wordmark">Muiso</span>
+          <button type="button" className="wordmark" onClick={() => enter(user)} aria-label="Muiso home">Muiso</button>
           <nav className="topbar-nav" aria-label="Account">
             <span className="topbar-user">Signed in as {user.name}{!user.spotify && ' (demo)'}</span>
             <button type="button" className="link" onClick={() => setScreen('questionnaire')}>New session</button>
@@ -260,10 +261,14 @@ export default function App() {
           onStart={() => setScreen('session')}
           onRestart={() => setScreen('questionnaire')}
           onBack={result.savedAt ? () => setScreen('history') : null}
+          onExplain={() => setScreen('how')}
         />
       )}
+      {!loading && screen === 'how' && result && (
+        <HowCalculated result={result} onBack={() => setScreen('playlist')} />
+      )}
       {!loading && screen === 'session' && result && (
-        <Session result={result} onEnd={() => setScreen('playlist')} />
+        <Session result={result} onEnd={() => setScreen('playlist')} onNudge={(songId, axis, dir) => store.nudgeSong(user.id, songId, axis, dir)} />
       )}
       {!loading && screen === 'history' && (
         <History

@@ -21,7 +21,74 @@ const FIELD = Array.from({ length: CELLS * CELLS }, (_, k) => {
   return { x: col * STEP, y: row * STEP, fill: moodColor([v, a]) }
 })
 
-export default function MoodGrid({ value, onChange, path = [], pathLabels = null, current = null, markers = [], goal = null }) {
+// Login-page demo of a Muiso run (Calm route, see spec section 3): candidate
+// songs appear as stars, then the iso path lights up the picks one by one from
+// the start mood (tense) to the goal (relaxed). Fixed points, so it renders the
+// same every time; purely decorative.
+const DEMO_START = [-0.4, 0.6]
+const DEMO_GOAL = [0.4, -0.4]
+const DEMO_STARS = (() => {
+  let seed = 7
+  const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647)
+  return Array.from({ length: 26 }, () => [rand() * 1.8 - 0.9, rand() * 1.8 - 0.9])
+})()
+// Picks move steadily toward the goal (as order_playlist does), bowing
+// gently off the straight line so the route reads as a path, not a ruler.
+const DEMO_PICKS = Array.from({ length: 8 }, (_, i) => {
+  const t = i / 7
+  const bow = Math.sin(Math.PI * t) * 0.14 + (i % 2 ? 0.035 : -0.035) * Math.sin(Math.PI * t)
+  return [
+    DEMO_START[0] + (DEMO_GOAL[0] - DEMO_START[0]) * t + bow * 0.78,
+    DEMO_START[1] + (DEMO_GOAL[1] - DEMO_START[1]) * t + bow * 0.62,
+  ]
+})
+
+function Constellation() {
+  const pickDelay = (i) => 1.5 + i * 0.32 // seconds
+  const end = pickDelay(DEMO_PICKS.length - 1) + 0.3
+  return (
+    <g className="constellation" aria-hidden="true">
+      <g className="constellation-field" style={{ '--dim': `${end - 0.4}s` }}>
+      {DEMO_STARS.map((p, i) => (
+        <circle
+          key={`s${i}`}
+          className="constellation-star"
+          cx={toPx(p[0])}
+          cy={toPy(p[1])}
+          r={1.6 + (i % 3) * 0.5}
+          style={{ '--d': `${(i * 0.045).toFixed(2)}s` }}
+        />
+      ))}
+      </g>
+      {DEMO_PICKS.slice(1).map((p, i) => (
+        <line
+          key={`l${i}`}
+          className="constellation-link"
+          pathLength="1"
+          x1={toPx(DEMO_PICKS[i][0])}
+          y1={toPy(DEMO_PICKS[i][1])}
+          x2={toPx(p[0])}
+          y2={toPy(p[1])}
+          style={{ '--d': `${pickDelay(i) + 0.08}s` }}
+        />
+      ))}
+      {DEMO_PICKS.map((p, i) => (
+        <circle
+          key={`p${i}`}
+          className="constellation-pick"
+          cx={toPx(p[0])}
+          cy={toPy(p[1])}
+          r={i === 0 || i === DEMO_PICKS.length - 1 ? 4.5 : 3.2}
+          style={{ '--d': `${pickDelay(i)}s` }}
+        />
+      ))}
+      <circle className="constellation-halo" cx={toPx(DEMO_START[0])} cy={toPy(DEMO_START[1])} r={11} style={{ '--d': `${pickDelay(0)}s` }} />
+      <circle className="constellation-halo is-goal" cx={toPx(DEMO_GOAL[0])} cy={toPy(DEMO_GOAL[1])} r={11} style={{ '--d': `${end}s` }} />
+    </g>
+  )
+}
+
+export default function MoodGrid({ value, onChange, path = [], pathLabels = null, current = null, markers = [], goal = null, constellation = false }) {
   const id = useId().replace(/:/g, '')
   const [hover, setHover] = useState(null) // index of the path stop being pointed at
   const interactive = Boolean(onChange)
@@ -77,6 +144,7 @@ export default function MoodGrid({ value, onChange, path = [], pathLabels = null
             <line className="moodgrid-axis" x1={SIZE / 2} y1={0} x2={SIZE / 2} y2={SIZE} />
             <line className="moodgrid-axis" x1={0} y1={SIZE / 2} x2={SIZE} y2={SIZE / 2} />
           </g>
+          {constellation && <Constellation />}
           <text className="moodgrid-corner" x={14} y={24}>tense</text>
           <text className="moodgrid-corner" x={SIZE - 14} y={24} textAnchor="end">excited</text>
           <text className="moodgrid-corner" x={14} y={SIZE - 14}>sad</text>

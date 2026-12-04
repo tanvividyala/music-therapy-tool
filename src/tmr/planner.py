@@ -19,6 +19,25 @@ def _stage(index, total):
     return "settle"
 
 
+# Within this distance on the mood grid a song counts as close in its
+# explanation. Roughly the mood model's typical error (held-out MAE 0.2-0.3),
+# so explanations use words, not distances with false precision.
+CLOSE = 0.25
+
+
+def _explain(song, stage, start, goal):
+    """One-sentence explanation (FR-3), mirroring explain() in planner.js."""
+    if stage == "match":
+        near = _distance(song, start) <= CLOSE
+        where = "sits close to" if near else "is the closest available match to"
+        return f"Match stage: this song {where} how you feel right now, so it meets you where you are."
+    if stage == "shift":
+        return "Shift stage: this song moves you a step further toward your goal."
+    near = _distance(song, goal) <= CLOSE
+    where = "is close to your goal mood" if near else "is as close to your goal mood as the available songs get"
+    return f"Settle stage: this song {where}, helping you settle there."
+
+
 def order_playlist(candidates, start, goal, length):
     """Pick and order songs so the playlist moves from start toward goal.
 
@@ -36,16 +55,27 @@ def order_playlist(candidates, start, goal, length):
       2. Pick evenly spaced songs across that order until the total time is
          close to length.
       3. Trim or add songs so the total is within the tolerance (NFR-5).
-    Limits: "first track is closest to start" only holds when songs lie roughly
-    between start and goal. If the pool is too short to fill the session, it
+    The first song is the one nearest start (among songs that leave enough
+    music after them), and songs farther from the goal than it are dropped.
+    If the pool is too short to fill the session, it
     returns as many songs as it has.
     """
-    pool = sorted(candidates, key=lambda s: _distance(s, goal), reverse=True)
-    n = len(pool)
-    if n == 0:
+    ordered = sorted(candidates, key=lambda s: _distance(s, goal), reverse=True)
+    if not ordered:
         return []
-
     tol = config.LENGTH_TOLERANCE_MIN
+
+    # UT-3: the opener is the song nearest the start anywhere in the pool (not
+    # just the one farthest from the goal), among songs that leave enough music
+    # after them to fill the session. Songs farther from the goal than the
+    # opener can't follow it without breaking the iso order, so they are dropped.
+    after = [s["duration_min"] for s in ordered]
+    for j in range(len(after) - 2, -1, -1):
+        after[j] += after[j + 1]
+    can = [j for j in range(len(ordered)) if j == 0 or after[j] >= length - tol]
+    opener = min(can, key=lambda j: _distance(ordered[j], start))
+    pool = ordered[opener:]
+    n = len(pool)
     avg = sum(s["duration_min"] for s in pool) / n
     k = max(2, round(length / avg))
     k = min(k, n)
@@ -77,9 +107,6 @@ def order_playlist(candidates, start, goal, length):
     result = []
     for idx, song in enumerate(picked):
         stage = _stage(idx, len(picked))
-        explanation = (
-            f"{stage.capitalize()} stage: this song sits {_distance(song, goal):.2f} "
-            f"from the goal mood, moving the playlist toward it."
-        )
+        explanation = _explain(song, stage, start, goal)
         result.append(dict(song, explanation=explanation))
     return result

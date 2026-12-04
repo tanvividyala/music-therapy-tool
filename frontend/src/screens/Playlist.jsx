@@ -32,7 +32,7 @@ export function listeningNote(stats) {
 }
 
 // onBack: set when the playlist was reopened from History (result.savedAt).
-export default function Playlist({ result, goalName, blinded, loggedIn, onSave, onStart, onRestart, onBack = null }) {
+export default function Playlist({ result, goalName, blinded, loggedIn, onSave, onStart, onRestart, onBack = null, onExplain = null }) {
   const { playlist, start, goal, elapsedMs } = result
   const [saveState, setSaveState] = useState({ status: 'idle' })
   const total = playlist.reduce((s, t) => s + t.duration_min, 0)
@@ -58,24 +58,8 @@ export default function Playlist({ result, goalName, blinded, loggedIn, onSave, 
             ? `From ${new Date(result.savedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}.`
             : `Generated in ${(elapsedMs / 1000).toFixed(2)} s.`}
         </p>
-        {/* Where this playlist's songs came from (only known for a fresh build). */}
-        {!result.savedAt && <p className="muted test-note">
-          {result.catalogSource === 'catalog'
-            ? `Catalog of ${result.catalogSize.toLocaleString()} MuSe songs.`
-            : `Sample catalog (${result.catalogSize} hand-picked songs; catalog.json not found).`}{' '}
-          {result.personalSize > 0 && `${result.fromYou} of ${playlist.length} tracks come from your Spotify listening (${result.personalSize} of your songs scored`}
-          {result.personalSize > 0 && (result.search?.rounds ? `, ${result.search.rounds} extra search round${result.search.rounds === 1 ? '' : 's'}). ` : '). ')}
-          {result.search?.filled > 0 && `${result.search.filled} filler track${result.search.filled === 1 ? '' : 's'} from outside your listening, because none of your songs reached that mood. `}
-          {listeningNote(result.listening)}
-          {result.lyrics?.asked > 0 &&
-            (result.lyrics.offline
-              ? 'Lyrics service offline, so your songs use audio features only. '
-              : `Lyrics scored live for ${result.lyrics.scored} of ${result.lyrics.asked} of your songs. `)}
-          {result.lyrics?.unchecked > 0 &&
-            `${result.lyrics.unchecked} of your songs in this playlist ran out of time before their lyrics were checked. `}
-          {result.lyrics?.unread > 0 &&
-            `No lyrics found for ${result.lyrics.unread} of your songs in this playlist, so their themes are unchecked. `}
-        </p>}
+        {/* Where the moods and songs came from: its own page (HowCalculated). */}
+        {onExplain && <button type="button" className="link how-link" onClick={onExplain}>How was this calculated?</button>}
         <div className="actions">
           <button type="button" className="btn btn-primary" onClick={onStart}>Start guided session</button>
           <button

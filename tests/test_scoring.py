@@ -30,3 +30,10 @@ def test_ut2_song_records_are_unchanged():
     for song in songs:
         calm_score(song)
     assert songs == originals
+
+
+def test_calm_score_prefers_claudes_lyric_valence():
+    # An upbeat-sounding breakup song: the classifier says happy, Claude says sad.
+    base = {"bpm": 80, "est_arousal": 0.0}
+    ironic = calm_score({**base, "lyric_valence": 0.6, "llm_valence": -0.6})
+    assert ironic < calm_score({**base, "lyric_valence": 0.6})

@@ -59,7 +59,7 @@ function Combo({ label, placeholder, search, render, onPick, allowFree = false, 
         setItems(found)
         setActive(0)
       }
-    }, 200)
+    }, 350) // wait for a typing pause: fewer search requests
     return () => clearTimeout(t)
   }, [q])
 
@@ -176,7 +176,8 @@ export default function TastePicker({
     return pool.filter((g) => g.startsWith(s)).concat(pool.filter((g) => !g.startsWith(s) && g.includes(s))).slice(0, 8)
   }
   const artistSearch = searchArtists
-    ? (q) => searchArtists(q).then((xs) => xs.filter((a) => !hasArtist(a)))
+    // Two letters before asking Spotify: every keystroke pause is a request.
+    ? (q) => (q.length < 2 ? [] : searchArtists(q).then((xs) => xs.filter((a) => !hasArtist(a))))
     : (q) => localArtists.filter((n) => n.toLowerCase().includes(q.toLowerCase())).slice(0, 8).map((name) => ({ name }))
 
   const genreIdeas = topGenres.filter((g) => !hasGenre(g)).slice(0, 8)

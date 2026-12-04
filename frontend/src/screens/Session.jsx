@@ -8,7 +8,16 @@ import MoodGrid from '../components/MoodGrid.jsx'
 import MoodRibbon from '../components/MoodRibbon.jsx'
 import { useAura } from '../aura.js'
 import MoodTags from '../components/MoodTags.jsx'
+import SpotifyPlayer from '../components/SpotifyPlayer.jsx'
 import { fmtMin } from './Playlist.jsx'
+
+// #7 mood feedback: [label, axis (0 valence, 1 arousal), direction].
+const FEEDBACK = [
+  ['Felt calmer', 1, -1],
+  ['Felt more intense', 1, 1],
+  ['Felt sadder', 0, -1],
+  ['Felt brighter', 0, 1],
+]
 
 const COMMENTARY = {
   match: (t) => `Meeting you where you are. “${t.title}” reflects how you feel right now. Let it sit with you; there’s nothing to change yet.`,
@@ -16,19 +25,30 @@ const COMMENTARY = {
   settle: (t) => `Settling in. “${t.title}” is close to your goal. Let yourself stay here and enjoy it.`,
 }
 
-export default function Session({ result, blinded, onEnd }) {
+export default function Session({ result, blinded, onEnd, onNudge = null }) {
   const { playlist, start, goal } = result
   const [i, setI] = useState(0)
   const [elapsed, setElapsed] = useState(0) // seconds, simulated playback
   const [playing, setPlaying] = useState(false)
+  const [dir, setDir] = useState('next') // which way the last track change went, for the swap animation
+  const [told, setTold] = useState({}) // track index -> feedback label given this session
   const track = playlist[i]
   const durSec = track.duration_min * 60
   useAura(blinded ? start : [track.valence, track.arousal], goal)
 
   const go = (n) => {
+    setDir(n < i ? 'prev' : 'next')
     setI(n)
     setElapsed(0)
   }
+  // While the session runs, the aura becomes a full-page wash in the current
+  // track's mood colour (the same colour as its spot on the grid).
+  useEffect(() => {
+    const el = document.getElementById('aura')
+    if (!el) return
+    el.dataset.mode = 'session'
+    return () => { delete el.dataset.mode }
+  }, [])
   useEffect(() => {
     if (!playing || track.spotify_id) return
     const id = setInterval(() => setElapsed((e) => e + 1), 1000)
@@ -44,6 +64,8 @@ export default function Session({ result, blinded, onEnd }) {
       <div className="session-body">
         <div className="session-now">
           <p className="muted num">Track {i + 1} of {playlist.length}</p>
+          {/* Keyed by track so each change replays the enter animation. */}
+          <div key={i} className="track-swap" data-dir={dir}>
           {!blinded && (
             <h2 className={`stage-word stage-${track.stage}`} data-testid="stage-label">
               <span className="visually-hidden">Stage: </span>
@@ -63,19 +85,11 @@ export default function Session({ result, blinded, onEnd }) {
           <p className="commentary" data-testid="commentary">
             {blinded ? `Now playing “${track.title}”. Just listen and notice how you feel.` : COMMENTARY[track.stage](track)}
           </p>
+          </div>
 
           {track.spotify_id ? (
-            <iframe
-              key={track.spotify_id}
-              className="player"
-              title={`Spotify player: ${track.title}`}
-              src={`https://open.spotify.com/embed/track/${track.spotify_id}?utm_source=generator`}
-              width="100%"
-              height="152"
-              frameBorder="0"
-              allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
-              loading="lazy"
-            />
+            // Auto-advances when the track ends (Spotify iFrame API).
+            <SpotifyPlayer spotifyId={track.spotify_id} title={track.title} onEnded={() => i < playlist.length - 1 && go(i + 1)} />
           ) : (
             <div className="sim-player">
               <p className="muted">Simulated playback (demo mode or track not found on Spotify).</p>
@@ -94,8 +108,31 @@ export default function Session({ result, blinded, onEnd }) {
             <button type="button" className="btn btn-secondary" onClick={() => go(i + 1)} disabled={i === playlist.length - 1}>Next</button>
             <button type="button" className="btn btn-quiet" onClick={onEnd}>End session</button>
           </div>
-          <MoodTags tags={track.mood_tags} />
-          <p className="muted">{track.explanation}</p>
+          <div key={`why-${i}`} className="track-swap" data-dir={dir}>
+            <MoodTags tags={track.mood_tags} />
+            <p className="muted">{track.explanation}</p>
+          </div>
+          {/* Mood feedback: corrects where this song sits for future playlists. */}
+          {onNudge && track.song_id != null && (
+            <div className="mood-feedback" role="group" aria-label="Did this song feel different than expected?">
+              <span className="muted">Not what you expected? This song</span>
+              {FEEDBACK.map(([label, axis, d]) => (
+                <button
+                  key={label}
+                  type="button"
+                  className="btn btn-quiet"
+                  aria-pressed={told[i] === label}
+                  onClick={() => {
+                    onNudge(track.song_id, axis, d)
+                    setTold({ ...told, [i]: label })
+                  }}
+                >
+                  {label.toLowerCase()}
+                </button>
+              ))}
+              {told[i] && <span className="muted" role="status">Thanks. Muiso will place it there next time.</span>}
+            </div>
+          )}
         </div>
 
         {!blinded && (

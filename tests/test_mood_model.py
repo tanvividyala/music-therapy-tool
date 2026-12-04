@@ -104,3 +104,31 @@ def test_fallback_model_is_used_when_claude_did_not_score_the_lyrics():
     assert choose_model(lyrics_only, TOY, None) is TOY              # older catalog without a fallback
     v, _ = estimate_mood(lyrics_only, choose_model(lyrics_only, TOY, fallback))
     assert abs(v - (-0.6 * SPREAD)) < 1e-9
+
+
+# Arousal follows the sound: same checks as frontend/src/logic/mood-algorithm.test.js.
+from tmr.mood_model import audio_arousal_export, audio_arousal_raw, blend_arousal  # noqa: E402
+
+SETTINGS = {"share": 0.6, "mean": 0.22, "std": 0.53}
+
+
+def test_audio_index_ranks_loud_energetic_songs_higher():
+    assert audio_arousal_raw(LOUD_BRIGHT_MAJOR) > audio_arousal_raw(QUIET_ACOUSTIC_MINOR)
+    assert audio_arousal_raw({"valence": 0.5}) is None
+
+
+def test_blend_moves_arousal_toward_the_sound_and_is_optional():
+    assert blend_arousal(0.1, LOUD_BRIGHT_MAJOR, None) == 0.1
+    assert blend_arousal(-0.5, LOUD_BRIGHT_MAJOR, SETTINGS) > -0.5
+    assert blend_arousal(0.5, QUIET_ACOUSTIC_MINOR, SETTINGS) < 0.5
+
+
+def test_estimate_mood_applies_exported_blend_to_arousal_only():
+    v0, a0 = estimate_mood(LOUD_BRIGHT_MAJOR, TOY)
+    v1, a1 = estimate_mood(LOUD_BRIGHT_MAJOR, {**TOY, "audio_arousal": SETTINGS})
+    assert v1 == v0 and a1 != a0 and -1 <= a1 <= 1
+
+
+def test_export_centers_at_zero_and_carries_blend_settings():
+    settings = audio_arousal_export([0.1, 0.3, 0.5])
+    assert settings["share"] == 0.6 and abs(settings["mean"] - 0.3) < 1e-9 and settings["std"] > 0

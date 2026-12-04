@@ -26,7 +26,7 @@ async function type(label, text) {
   fireEvent.focus(box)
   fireEvent.change(box, { target: { value: text } })
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(250)
+    await vi.advanceTimersByTimeAsync(400)
   })
   vi.useRealTimers()
   return box

@@ -76,6 +76,32 @@ export function chooseModel(song, model, fallback = null) {
   return model
 }
 
+// Audio intensity index, mirroring tmr.mood_model.audio_arousal_raw. Missing
+// loudness/acousticness use the catalog means.
+const AUDIO_AROUSAL_WEIGHTS = { energy: 0.5, loudness: 0.3, acousticness: -0.2 }
+const AUDIO_DEFAULTS = { energy: 0.575, loudness: -10.15, acousticness: 0.338 }
+
+export function audioArousalRaw(song) {
+  if (num(song.energy) == null) return null
+  const get = (k) => num(song[k]) ?? AUDIO_DEFAULTS[k]
+  const w = AUDIO_AROUSAL_WEIGHTS
+  return w.energy * unit(get('energy')) + w.loudness * loudnessUnit(get('loudness')) + w.acousticness * unit(get('acousticness'))
+}
+
+/**
+ * Final arousal (tmr.mood_model.blend_arousal): settings.share of the audio
+ * intensity index, scaled to the model's spread and centered at 0, plus the
+ * rest from the ridge. MuSe arousal comes from listener tags, so the ridge
+ * alone leans on genre; this anchors arousal in how intense the music sounds.
+ * No settings (older catalog.json) or no audio: the ridge's arousal unchanged.
+ */
+export function blendArousal(learned, song, settings, spread) {
+  const raw = audioArousalRaw(song)
+  if (!settings || raw == null || learned == null) return learned
+  const audio = clamp(((raw - settings.mean) / (settings.std || 1)) * spread)
+  return clamp(settings.share * audio + (1 - settings.share) * learned)
+}
+
 /**
  * Returns [valence, arousal], each in [-1, 1], or null when there is no model
  * or the song has no audio features. model = catalog.json meta.mood_model.
@@ -85,10 +111,11 @@ export function estimateMood(song, model) {
   if (!model || num(song.energy) == null) return null
   const row = featureRow(song, model.genres)
   const x = model.columns.map((c) => row[c] ?? 0)
-  return [0, 1].map((t) => {
+  const [v, a] = [0, 1].map((t) => {
     const raw = model.intercept[t] + model.coef[t].reduce((s, c, i) => s + c * x[i], 0)
     return clamp(model.center[t] + ((raw - model.raw_mean[t]) / (model.raw_std[t] || 1)) * model.spread)
   })
+  return [v, blendArousal(a, song, model.audio_arousal, model.spread)]
 }
 
 /**

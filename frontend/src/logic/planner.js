@@ -3,6 +3,65 @@ import { LENGTH_TOLERANCE_MIN } from '../config.js'
 
 export const distance = (song, point) => Math.hypot(song.valence - point[0], song.arousal - point[1])
 
+/**
+ * The route as a list of points: start, any waypoints, goal. Distance to the
+ * goal must fall all along the route, or the iso order (UT-3) can't follow it.
+ * That holds exactly when each waypoint lies inside the circle whose diameter
+ * runs from the point before it to the goal, so a waypoint outside is pulled
+ * in toward that circle's center until it fits. Release's peak is kept for
+ * every start mood this way, just lower when the start leaves less room.
+ */
+export function routePath(start, goal, via = []) {
+  const pts = [start]
+  for (const p of via || []) {
+    const prev = pts[pts.length - 1]
+    const c = [(prev[0] + goal[0]) / 2, (prev[1] + goal[1]) / 2]
+    const r = 0.95 * Math.hypot(prev[0] - goal[0], prev[1] - goal[1]) / 2
+    const off = Math.hypot(p[0] - c[0], p[1] - c[1])
+    if (r < 0.05) continue // start is next to the goal: no room for a detour
+    pts.push(off <= r ? p : [c[0] + ((p[0] - c[0]) * r) / off, c[1] + ((p[1] - c[1]) * r) / off])
+  }
+  return [...pts, goal]
+}
+
+/** Distance from a song to the nearest point of a route (list of points). */
+export function distToPath(song, path) {
+  let best = Infinity
+  for (let i = 0; i < path.length - 1; i++) {
+    const [a, b] = [path[i], path[i + 1]]
+    const [dx, dy] = [b[0] - a[0], b[1] - a[1]]
+    const len2 = dx * dx + dy * dy || 1
+    const t = Math.max(0, Math.min(1, ((song.valence - a[0]) * dx + (song.arousal - a[1]) * dy) / len2))
+    best = Math.min(best, Math.hypot(song.valence - (a[0] + t * dx), song.arousal - (a[1] + t * dy)))
+  }
+  return best
+}
+
+/**
+ * The point on a route that is distance d from the goal. Picks are ordered by
+ * distance to the goal, so a pick at d aims for this point: on a route with a
+ * waypoint (Release's peak) the middle of the playlist bends through it.
+ */
+export function pointAtGoalDistance(path, goal, d) {
+  const toGoal = (p) => Math.hypot(p[0] - goal[0], p[1] - goal[1])
+  if (d >= toGoal(path[0])) return path[0]
+  for (let i = 0; i < path.length - 1; i++) {
+    const [a, b] = [path[i], path[i + 1]]
+    if (d > toGoal(b)) {
+      const at = (t) => [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]
+      let lo = 0
+      let hi = 1
+      for (let k = 0; k < 30; k++) {
+        const mid = (lo + hi) / 2
+        if (toGoal(at(mid)) > d) lo = mid
+        else hi = mid
+      }
+      return at((lo + hi) / 2)
+    }
+  }
+  return goal
+}
+
 /** FR-4 session stage for a position: match, shift or settle. */
 export function stage(index, total) {
   const third = total / 3
@@ -10,6 +69,10 @@ export function stage(index, total) {
   if (index < 2 * third) return 'shift'
   return 'settle'
 }
+
+// Within this distance on the mood grid a song counts as close to a point in
+// its explanation. Roughly the model's typical error (held-out MAE 0.2-0.3).
+const CLOSE = 0.25
 
 function tempoWord(bpm) {
   if (bpm < 75) return 'slow'
@@ -77,14 +140,18 @@ function sourcePhrase(song) {
 export function explain(song, stageName, start, goal) {
   const instrumental = song.instrumental ?? song.lyric_valence == null
   const desc = [`${tempoWord(song.bpm)} (${Math.round(song.bpm)} BPM)`, ...traits(song)].join(', ')
-  const what = `A ${desc} ${instrumental ? 'instrumental' : 'song'}${instrumental ? '' : lyricPhrase(song)}${sourcePhrase(song)}`
+  const what = `A ${desc} ${instrumental ? 'instrumental' : 'song'}${instrumental ? '' : lyricPhrase(song)}${sourcePhrase(song)}${song.nudged ? ' (placed using your feedback on it)' : ''}`
+  // Song moods are estimates (see "How was this calculated?"), so closeness is
+  // said in words, not as a distance with false precision.
   if (stageName === 'match') {
-    return `${what} that sits close to how you feel right now (${distance(song, start).toFixed(2)} from your starting mood), so it meets you where you are.`
+    const near = distance(song, start) <= CLOSE
+    return `${what} that ${near ? 'sits close to' : 'is the closest available match to'} how you feel right now, so it meets you where you are.`
   }
   if (stageName === 'shift') {
-    return `${what} that starts moving you toward your goal, ${distance(song, goal).toFixed(2)} away from where you want to end up.`
+    return `${what} that moves you a step further toward your goal.`
   }
-  return `${what} that is close to your goal mood (${distance(song, goal).toFixed(2)} away), helping you settle there.`
+  const near = distance(song, goal) <= CLOSE
+  return `${what} that is ${near ? 'close to your goal mood' : 'as close to your goal mood as the available songs get'}, helping you settle there.`
 }
 
 /**
@@ -100,6 +167,8 @@ export function explain(song, stageName, start, goal) {
 // END_SLACK of the closest one to that end, so repeat sessions differ.
 const PICK_MARGIN = 0.3
 const END_SLACK = 0.1
+// How strongly a middle pick is pulled toward its point on the start -> goal line.
+const PATH_WEIGHT = 1
 
 const randomOf = (list, rand) => list[Math.min(list.length - 1, Math.floor(rand() * list.length))]
 
@@ -117,10 +186,32 @@ function freshest(list, artistOf, used, recentArtists) {
 
 const defaultArtistOf = (s) => String(s.artist || '').toLowerCase()
 
-export function orderPlaylist(candidates, start, goal, length, { quality = null, rand = null, artistOf = defaultArtistOf, recentArtists = new Set() } = {}) {
-  const pool = [...candidates].sort((a, b) => distance(b, goal) - distance(a, goal))
+export function orderPlaylist(candidates, start, goal, length, { quality = null, rand = null, artistOf = defaultArtistOf, recentArtists = new Set(), via = [] } = {}) {
+  const sorted = [...candidates].sort((a, b) => distance(b, goal) - distance(a, goal))
+  if (sorted.length === 0) return []
+
+  // The opener is the song nearest the start mood anywhere in the pool (UT-3),
+  // not just the one farthest from the goal, so the playlist really begins
+  // where the user is. Songs farther from the goal than the opener can't come
+  // after it without breaking the iso order, so they are dropped.
+  // Only songs that leave enough music after them to fill the session can open.
+  const used = new Map() // artist -> times already in this playlist (variety, rand only)
+  const after = sorted.map((s) => s.duration_min)
+  for (let j = after.length - 2; j >= 0; j--) after[j] += after[j + 1]
+  const can = sorted.map((s, j) => j).filter((j) => j === 0 || after[j] >= length - LENGTH_TOLERANCE_MIN)
+  const near = Math.min(...can.map((j) => distance(sorted[j], start)))
+  let opener = can.find((j) => distance(sorted[j], start) === near)
+  if (rand) {
+    const score = (s) => (quality ? quality(s) : 0)
+    const ties = can.filter((j) => distance(sorted[j], start) <= near + END_SLACK)
+    const best = Math.max(...ties.map((j) => score(sorted[j])))
+    const keep = ties.filter((j) => score(sorted[j]) >= best - PICK_MARGIN)
+    opener = randomOf(freshest(keep, (j) => artistOf(sorted[j]), used, recentArtists), rand)
+    const a = artistOf(sorted[opener])
+    if (a) used.set(a, 1)
+  }
+  const pool = sorted.slice(opener)
   const n = pool.length
-  if (n === 0) return []
 
   const tol = LENGTH_TOLERANCE_MIN
   const avg = pool.reduce((s, x) => s + x.duration_min, 0) / n
@@ -141,7 +232,6 @@ export function orderPlaylist(candidates, start, goal, length, { quality = null,
   // Variety at the ends: any song in the first (last) slice that is nearly as
   // close to the start (goal) as the closest one can open (close) the session.
   // Slices don't overlap, so distance to the goal still never increases.
-  const used = new Map() // artist -> times already in this playlist (variety, rand only)
   const artistAt = (j) => artistOf(pool[j])
   const drawFresh = (ties) => {
     const j = randomOf(freshest(ties, artistAt, used, recentArtists), rand)
@@ -151,34 +241,39 @@ export function orderPlaylist(candidates, start, goal, length, { quality = null,
 
   if (rand && chosen.length >= 2) {
     const score = (j) => (quality ? quality(pool[j]) : 0)
-    const ends = [[0, bounds[1] - 1, start], [bounds[last], n - 1, goal]]
-    const [first, end] = ends.map(([lo, hi, point]) => {
-      const slice = Array.from({ length: hi - lo + 1 }, (_, k) => lo + k)
-      const near = Math.min(...slice.map((j) => distance(pool[j], point)))
-      const ties = slice.filter((j) => distance(pool[j], point) <= near + END_SLACK)
+    // The opener is already drawn (index 0); draw the closer from the last slice.
+    const slice = Array.from({ length: n - bounds[last] }, (_, k) => bounds[last] + k).filter((j) => j > 0)
+    if (slice.length) {
+      const near = Math.min(...slice.map((j) => distance(pool[j], goal)))
+      const ties = slice.filter((j) => distance(pool[j], goal) <= near + END_SLACK)
       const best = Math.max(...ties.map(score))
-      return drawFresh(ties.filter((j) => score(j) >= best - PICK_MARGIN))
-    })
-    chosen[0] = first
-    chosen[last] = end
+      chosen[last] = drawFresh(ties.filter((j) => score(j) >= best - PICK_MARGIN))
+    }
   }
 
-  if ((quality || rand) && chosen.length > 2) {
+  // Each middle pick also favours songs near its own point on the route, so the
+  // path moves steadily instead of zigzagging sideways across the grid. A
+  // straight route uses the point i/last of the way along. A route with a
+  // waypoint (Release: energy climbs to a peak, then settles) uses the point
+  // on the route as far from the goal as this slot's evenly spaced song, so
+  // the bend lands where the iso order puts songs of that distance.
+  const path = routePath(start, goal, via)
+  if (chosen.length > 2) {
     chosen = chosen.map((c, i) => {
       if (i === 0 || i === last) return c
       const lo = Math.max(bounds[i], chosen[0] + 1)
       const hi = Math.min(i + 1 < chosen.length ? bounds[i + 1] - 1 : n - 2, chosen[last] - 1)
-      if (rand) {
-        // Draw from the near-best songs in this slice instead of always the top one.
-        const slice = Array.from({ length: Math.max(0, hi - lo + 1) }, (_, k) => lo + k)
-        if (!slice.length) return c
-        const score = (j) => (quality ? quality(pool[j]) : 0)
-        const best = Math.max(...slice.map(score))
-        return drawFresh(slice.filter((j) => score(j) >= best - PICK_MARGIN))
-      }
-      let best = c
-      for (let j = lo; j <= hi; j++) if (quality(pool[j]) > quality(pool[best])) best = j
-      return best
+      const t = i / last
+      const ideal = path.length > 2
+        ? pointAtGoalDistance(path, goal, distance(pool[c], goal))
+        : [start[0] + t * (goal[0] - start[0]), start[1] + t * (goal[1] - start[1])]
+      const score = (j) => (quality ? quality(pool[j]) : 0) - PATH_WEIGHT * distance(pool[j], ideal)
+      const slice = Array.from({ length: Math.max(0, hi - lo + 1) }, (_, k) => lo + k)
+      if (!slice.length) return c
+      const best = Math.max(...slice.map(score))
+      // rand: draw from the near-best songs in this slice instead of always the top one.
+      if (rand) return drawFresh(slice.filter((j) => score(j) >= best - PICK_MARGIN))
+      return slice.find((j) => score(j) === best)
     })
   }
 

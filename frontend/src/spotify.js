@@ -97,11 +97,45 @@ export function logout() {
   explorer = null
 }
 
+// ---------- Rate limits ----------
+// A 429 with a short Retry-After is waited out and retried once; any other
+// 429 fails that one request like any other error. Muiso never blocks
+// Spotify calls ahead of time, so there is no pause and no warning banner.
+const SHORT_WAIT_S = 5
+
+// Clear any pause saved by the old quota guard so it can't block requests.
+for (const k of Object.keys(localStorage)) if (k.startsWith('muiso.spotify.pausedUntil')) localStorage.removeItem(k)
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+// Repeat GETs in one page load (search pages, albums, artists) are answered
+// from memory: rebuilding a playlist or re-picking an artist costs nothing.
+// The user's own /me data is not cached, and failures are never cached.
+const getCache = new Map()
+
 async function api(path, opts = {}) {
+  const cacheable = !opts.method && !path.startsWith('/me')
+  if (cacheable && getCache.has(path)) return getCache.get(path)
+  const job = request(path, opts)
+  if (cacheable) {
+    getCache.set(path, job)
+    job.catch(() => getCache.delete(path))
+  }
+  return job
+}
+
+async function request(path, opts, retried = false) {
   const res = await fetch(path.startsWith('http') ? path : API + path, {
     ...opts,
     headers: { Authorization: `Bearer ${await accessToken()}`, 'Content-Type': 'application/json', ...opts.headers },
   })
+  if (res.status === 429 && !retried) {
+    const wait = Number(res.headers.get('Retry-After'))
+    if (Number.isFinite(wait) && wait <= SHORT_WAIT_S) {
+      await sleep(wait * 1000)
+      return request(path, opts, true)
+    }
+  }
   if (!res.ok) {
     const detail = await spotifyErrorDetail(res)
     const err = new Error(`Spotify API ${res.status} on ${path}${detail ? `: ${detail}` : ''}`)
@@ -141,45 +175,30 @@ const similarCache = new Map()
 
 /**
  * Artists like this one, for the questionnaire's suggestions and the "similar
- * artists" search round. Spotify's related-artists endpoint first; apps that
- * no longer have it fall back to artists who share credits with this one
- * (features and collaborations) and then to popular artists in its genres.
+ * artists" search round. Spotify's related-artists and several-artists
+ * endpoints answer 403 to development-mode apps, so they are not called.
+ * Instead: artists credited on this artist's tracks (features and
+ * collaborations, one search), then artists in its genres (one search).
  * artist: { id, name, genres }. Returns artist cards, never the artist itself.
+ * Empty results are not cached, so a failed lookup is retried later.
  */
 export async function similarArtists(artist, limit = 8) {
   if (!artist?.id) return []
   if (similarCache.has(artist.id)) return similarCache.get(artist.id)
   const job = (async () => {
-    try {
-      const data = await api(`/artists/${artist.id}/related-artists`)
-      if (data.artists?.length) return data.artists.slice(0, limit).map(artistCard)
-    } catch {
-      // Endpoint not available to this app: use the fallbacks below.
-    }
     const out = new Map()
     const add = (a) => { if (a?.id && a.id !== artist.id && !out.has(a.id)) out.set(a.id, a) }
-    // Artists credited on the same tracks.
-    const tracks = (await Promise.all([0, 10].map((o) => searchTracks(`artist:"${artist.name}"`, 10, o)))).flat()
-      .filter((t) => t.artists?.some((x) => x.id === artist.id))
+    const tracks = (await searchTracks(`artist:"${artist.name}"`, 10)).filter((t) => t.artists?.some((x) => x.id === artist.id))
     const counts = {}
     for (const t of tracks) for (const x of t.artists || []) if (x.id !== artist.id) counts[x.id] = (counts[x.id] || 0) + 1
-    const collaborators = Object.keys(counts).sort((a, b) => counts[b] - counts[a]).slice(0, limit)
-    if (collaborators.length) {
-      try {
-        const full = await api(`/artists?ids=${collaborators.join(',')}`)
-        ;(full.artists || []).forEach(add)
-      } catch {
-        for (const t of tracks) for (const x of t.artists || []) if (collaborators.includes(x.id)) add(x)
-      }
-    }
-    // Artists in the same genres.
-    for (const g of (artist.genres || []).slice(0, 2)) {
-      if (out.size >= limit) break
-      ;(await searchArtists(`genre:"${g}"`, 10)).forEach(add)
-    }
+    const byCount = Object.keys(counts).sort((x, y) => counts[y] - counts[x])
+    for (const id of byCount) add(tracks.flatMap((t) => t.artists || []).find((x) => x.id === id))
+    const g = artist.genres?.[0]
+    if (out.size < limit && g) (await searchArtists(`genre:"${g}"`, 10)).forEach(add)
     return [...out.values()].slice(0, limit).map(artistCard)
   })()
   similarCache.set(artist.id, job)
+  job.then((xs) => { if (!xs.length) similarCache.delete(artist.id) }, () => similarCache.delete(artist.id))
   return job
 }
 
@@ -284,8 +303,8 @@ async function audioFeatures(ids) {
 }
 
 // FR-3: how many Liked Songs to read, most recently saved first. 20 pages of
-// 50 keeps the fetch and the ReccoBeats lookups inside the NFR-1 budget.
-const LIBRARY_MAX = 1000
+// 50 keeps the fetch, the ReccoBeats lookups and the Spotify quota in budget.
+const LIBRARY_MAX = 500
 
 /**
  * The user's Liked Songs (user-library-read), newest first, up to LIBRARY_MAX.
@@ -335,7 +354,7 @@ async function genreProfile() {
 }
 
 /** An artist's own albums and singles, as tracks with their album attached. */
-async function discography(artist, maxAlbums = 6) {
+async function discography(artist, maxAlbums = 3) {
   try {
     const albums = (await api(`/artists/${artist.id}/albums?include_groups=album,single&limit=10`)).items || []
     const lists = await limited(albums.slice(0, maxAlbums).map((al) => () =>
@@ -343,7 +362,7 @@ async function discography(artist, maxAlbums = 6) {
     return lists.flat()
   } catch {
     // Endpoint unavailable: dig deeper into search results instead.
-    const pages = await limited([20, 30, 40].map((offset) => () => searchTracks(`artist:"${artist.name}"`, 10, offset)))
+    const pages = await limited([20].map((offset) => () => searchTracks(`artist:"${artist.name}"`, 10, offset)))
     return pages.flat().filter((t) => t.artists?.some((x) => x.id === artist.id))
   }
 }
@@ -465,10 +484,10 @@ export function tasteExplorer(scoreMood, chosenGenres = [], { artists: chosenArt
 
   // Artists like the ones the user picked (they are first in profile.artists).
   const bySimilar = async () => {
-    const seeds = chosenArtists.slice(0, 6)
+    const seeds = chosenArtists.slice(0, 3)
     const known = new Set(profile.artists.map((a) => a.id))
     const lists = await limited(seeds.map((a) => () => similarArtists(a).then((xs) =>
-      xs.filter((x) => !known.has(x.id)).slice(0, 4).map((x) => [x, a.name]))), 3)
+      xs.filter((x) => !known.has(x.id)).slice(0, 3).map((x) => [x, a.name]))), 3)
     const fans = lists.flat()
     const tracks = await limited(fans.map(([x, like]) => () => searchTracks(`artist:"${x.name}"`).then((ts) =>
       ts.filter((t) => t.artists?.some((y) => y.id === x.id)).map((track) => ({ track, source: 'similar', genre: x.genres?.[0] || '', cap: 3, similarTo: like })))))
@@ -479,30 +498,30 @@ export function tasteExplorer(scoreMood, chosenGenres = [], { artists: chosenArt
     // 2. More by favourite artists: the ones they picked, their top few, and a
     // different handful from further down each session.
     async () => {
-      const lead = profile.artists.slice(0, Math.max(8, chosenArtists.length))
-      return score(await byArtist([...lead, ...pick(profile.artists.slice(lead.length, 40), 7)], [0, 10], 4))
+      const lead = profile.artists.slice(0, Math.max(6, chosenArtists.length))
+      return score(await byArtist([...lead, ...pick(profile.artists.slice(lead.length, 40), 4)], [0], 4))
     },
     // 2b. Artists similar to the ones they picked.
     ...(similar && chosenArtists.length ? [bySimilar] : []),
     // 3. Their genres, including artists in those genres they don't already play.
     async () => {
       const favourite = new Set(profile.artists.map((a) => a.id))
-      const tracks = await byGenre([0, 10, 20])
+      const tracks = await byGenre([0])
       const newArtists = (await limited(genres.map((g) => () => searchArtists(`genre:"${g}"`).then((as) =>
-        pick(as.filter((a) => !favourite.has(a.id)), 3).map((a) => [a, g]))))).flat()
+        pick(as.filter((a) => !favourite.has(a.id)), 2).map((a) => [a, g]))))).flat()
       const theirs = await limited(newArtists.map(([a, g]) => () => searchTracks(`artist:"${a.name}"`).then((ts) =>
         ts.filter((t) => t.artists?.some((x) => x.id === a.id)).map((track) => ({ track, source: 'genre', genre: g, cap: 3 })))))
       return score([...tracks, ...theirs.flat()])
     },
     // 4. Favourite artists' discographies (albums and singles).
     async () => {
-      const lists = await limited([...profile.artists.slice(0, 5), ...pick(profile.artists.slice(5, 25), 5)].map((a) => () => discography(a)), 3)
+      const lists = await limited([...profile.artists.slice(0, 3), ...pick(profile.artists.slice(3, 25), 2)].map((a) => () => discography(a)), 3)
       return score(lists.flat().map((track) => ({ track, source: 'artist', genre: '', cap: 12 })))
     },
     // 5. Deeper genre pages.
-    async () => score(await byGenre([30, 40, 50])),
+    async () => score(await byGenre([10])),
     // 6. Further down the favourite-artist list.
-    async () => score(await byArtist(profile.artists.slice(15, 40), [0], 3)),
+    async () => score(await byArtist(pick(profile.artists.slice(10, 40), 6), [0], 3)),
   ]
   let next = 0
 
@@ -519,7 +538,7 @@ export function tasteExplorer(scoreMood, chosenGenres = [], { artists: chosenArt
       const chosenFull = chosenArtists.filter((a) => a.id).map((a) => p.artists.find((x) => x.id === a.id) || { genres: [], ...a })
       profile = { ...p, artists: [...chosenFull, ...p.artists.filter((a) => !pickedIds.has(a.id))] }
       // The user's own words win; Spotify's profile fills up to six genres.
-      genres = [...new Set([...chosenGenres.map((g) => g.toLowerCase()), ...p.genres])].slice(0, 6)
+      genres = [...new Set([...chosenGenres.map((g) => g.toLowerCase()), ...p.genres])].slice(0, 4)
       state.taste = { artists: profile.artists.map((a) => a.name), genres }
       // 1. Their top tracks, at most 8 per artist so one favourite can't fill the
       // pool, then their Liked Songs (a track in both stays 'top'). Liked Songs

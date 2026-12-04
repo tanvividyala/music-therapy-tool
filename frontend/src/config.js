@@ -22,13 +22,17 @@ export const WELLBEING_ITEMS = [
 export const SESSION_LENGTHS = [30, 45, 60]
 export const LENGTH_TOLERANCE_MIN = 3
 
-// Routes table (spec section 3). "Hype" is a goal tag with no route yet.
+// Routes table (spec section 3). via: optional waypoints between start and end. "Hype" is a goal tag with no route yet.
 export const ROUTES = {
   Calm: { start: [-0.4, 0.6], end: [0.4, -0.4], startLabel: 'Anxious or stressed', endLabel: 'Relaxed and content', maxBpm: 120 },
   Focus: { start: [-0.1, 0.5], end: [0.2, 0.0], startLabel: 'Restless or scattered', endLabel: 'Steady and engaged', maxBpm: 130 },
   Sleep: { start: [-0.2, 0.3], end: [0.2, -0.8], startLabel: 'Wired or tired', endLabel: 'Drowsy and peaceful', maxBpm: 110 },
   Uplift: { start: [-0.5, -0.4], end: [0.6, 0.5], startLabel: 'Low or down', endLabel: 'Bright and upbeat', maxBpm: null },
-  Release: { start: [-0.6, -0.2], end: [0.3, -0.1], startLabel: 'Heavy, sad or angry', endLabel: 'Lighter and relieved', maxBpm: null },
+  // Release (spec: "stay sad while energy climbs to a loud peak, then settle
+  // with mood rising"): via = waypoints. The peak is still sad but intense.
+  // It is the highest arousal the iso order allows from this start (inside the
+  // circle on start-goal, see planner.routePath); other starts pull it in.
+  Release: { start: [-0.6, -0.2], end: [0.3, -0.1], via: [[-0.2, 0.25]], startLabel: 'Heavy, sad or angry', endLabel: 'Lighter and relieved', maxBpm: null },
 }
 export const GOAL_TAGS = ['Calm', 'Focus', 'Sleep', 'Uplift', 'Release', 'Hype']
 

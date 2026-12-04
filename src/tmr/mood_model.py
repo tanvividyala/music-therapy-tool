@@ -17,6 +17,21 @@ Ridge is linear, so the fitted model is exported as plain coefficients
 (export_linear) and runs the same way here and in the browser
 (frontend/src/logic/mood.js). Keep the two in sync.
 
+Arousal is anchored in the sound. MuSe arousal comes from Last.fm tags, so the
+ridge learns as much from genre (soundtrack and jazz "high", folk and hip-hop
+"low") as from energy, and it is the weakest of the two predictions (held-out
+R2 about 0.09). For a calming tool the arousal that matters is how intense the
+music is to hear, so the final arousal blends the ridge with an audio-only
+intensity index (energy, loudness, acousticness; see audio_arousal). The blend
+weight and the index's catalog mean and std are exported with the model
+(meta.mood_model.audio_arousal) so the browser applies the same blend. BPM is
+still not used, so it counts once (calm_score and the BPM filter).
+
+Both outputs are centered at 0, the middle of the user's mood grid. MuSe's mean
+arousal is about -0.18 because Warriner word ratings run low on arousal, not
+because the average song is calm, so centering on MuSe's mean put an ordinary
+song below the middle of the grid the user taps.
+
 Two ridge models ship (catalog.json meta): the main one with Claude's inputs,
 and a fallback trained without them (columns minus LLM_COLUMNS). Every
 training song with lyrics also had Claude scores, so the main model has never
@@ -37,6 +52,58 @@ AUDIO_FEATURES = ["energy", "valence", "danceability", "acousticness",
 SPREAD = 0.45
 
 LLM_COLUMNS = ["has_llm", "llm_valence", "llm_arousal"]
+
+# Audio intensity index (audio_arousal): weights on each feature after mapping
+# it to -1..+1. Energy leads; loudness and a lack of acoustic instruments add.
+AUDIO_AROUSAL_WEIGHTS = {"energy": 0.5, "loudness": 0.3, "acousticness": -0.2}
+# Share of the final arousal that comes from the audio index; the rest is the
+# ridge. On the catalog, 0.6 costs 0.02 of Spearman against MuSe arousal
+# (0.31 -> 0.29) while making arousal follow how the music sounds.
+AUDIO_AROUSAL_SHARE = 0.6
+# Typical values used when a feature is missing (catalog means).
+AUDIO_DEFAULTS = {"energy": 0.575, "loudness": -10.15, "acousticness": 0.338}
+
+
+def _clamp(x, lo=-1.0, hi=1.0):
+    return max(lo, min(hi, x))
+
+
+def loudness_unit(db):
+    """-21.5 dB -> -1, -3.5 dB -> +1 (5th-95th percentile of ReccoBeats loudness)."""
+    return _clamp((float(db) + 12.5) / 9)
+
+
+def audio_arousal_raw(song):
+    """Unscaled audio intensity of a song from its ReccoBeats features, or None
+    without energy. Missing loudness/acousticness use catalog means."""
+    if _num(song.get("energy")) is None:
+        return None
+    get = lambda k: _num(song.get(k)) if _num(song.get(k)) is not None else AUDIO_DEFAULTS[k]
+    w = AUDIO_AROUSAL_WEIGHTS
+    return (w["energy"] * (2 * get("energy") - 1)
+            + w["loudness"] * loudness_unit(get("loudness"))
+            + w["acousticness"] * (2 * get("acousticness") - 1))
+
+
+def audio_arousal_export(raw_values, share=AUDIO_AROUSAL_SHARE):
+    """The blend settings to ship with the model: the share and the audio
+    index's mean and std over the training songs."""
+    vals = [v for v in raw_values if v is not None]
+    mean = sum(vals) / len(vals)
+    std = (sum((v - mean) ** 2 for v in vals) / len(vals)) ** 0.5
+    return {"share": share, "weights": dict(AUDIO_AROUSAL_WEIGHTS), "mean": mean, "std": std or 1.0}
+
+
+def blend_arousal(learned, song, settings, spread=SPREAD):
+    """Final arousal: settings["share"] of the audio index (scaled to the same
+    spread as the ridge, centered at 0) plus the rest from the ridge's arousal.
+    With no settings or no audio, the ridge's arousal is returned unchanged."""
+    raw = audio_arousal_raw(song)
+    if not settings or raw is None or learned is None:
+        return learned
+    audio = _clamp((raw - settings["mean"]) / (settings["std"] or 1.0) * spread)
+    share = settings["share"]
+    return _clamp(share * audio + (1 - share) * learned)
 
 
 def _num(x):
@@ -96,11 +163,13 @@ def feature_row(song, genres):
     return row
 
 
-def export_linear(pipeline, columns, genres, raw_mean, raw_std, center):
+def export_linear(pipeline, columns, genres, raw_mean, raw_std, center=(0.0, 0.0), audio_arousal=None):
     """Turn a fitted StandardScaler + Ridge pipeline into plain JSON numbers.
     The scaler is folded into the weights, so predict() needs no scaler:
         raw = intercept + sum(coef * x)
     raw_mean / raw_std / center (per target: valence, arousal) set the stretch.
+    center defaults to (0, 0), the middle of the user's mood grid.
+    audio_arousal: audio_arousal_export() settings, applied by estimate_mood.
     """
     scaler, ridge = pipeline[0], pipeline[-1]
     scale = [s if s else 1.0 for s in scaler.scale_]
@@ -110,7 +179,8 @@ def export_linear(pipeline, columns, genres, raw_mean, raw_std, center):
     return {"kind": "ridge", "columns": list(columns), "genres": list(genres),
             "coef": coef, "intercept": intercept,
             "raw_mean": [float(x) for x in raw_mean], "raw_std": [float(x) or 1.0 for x in raw_std],
-            "center": [float(x) for x in center], "spread": SPREAD}
+            "center": [float(x) for x in center], "spread": SPREAD,
+            **({"audio_arousal": audio_arousal} if audio_arousal else {})}
 
 
 def stretch(raw, mean, std, center, spread=SPREAD):
@@ -145,4 +215,4 @@ def estimate_mood(song, model):
     for t in range(2):
         raw = model["intercept"][t] + sum(c * v for c, v in zip(model["coef"][t], x))
         out.append(stretch(raw, model["raw_mean"][t], model["raw_std"][t], model["center"][t], model["spread"]))
-    return out[0], out[1]
+    return out[0], blend_arousal(out[1], song, model.get("audio_arousal"), model["spread"])

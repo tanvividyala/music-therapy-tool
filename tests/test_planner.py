@@ -2,6 +2,7 @@
 
 import copy
 import math
+import re
 
 from tmr.planner import order_playlist
 from tmr.questionnaire import route_points
@@ -57,3 +58,8 @@ def test_ut3_candidate_pool_is_unmodified():
     result = order_playlist(candidates, START, GOAL, length=LENGTH)
     assert isinstance(result, list)
     assert candidates == before
+
+
+def test_explanations_use_words_not_distances():
+    playlist = order_playlist(make_candidates(), START, GOAL, 30)
+    assert all(not re.search(r"\d\.\d", s["explanation"]) for s in playlist)

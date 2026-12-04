@@ -51,7 +51,9 @@ describe('estimateMood mirrors src/tmr/mood_model.py', () => {
   })
 })
 
-// A listening history spread over the whole mood grid, 3.5 min a track.
+// A listening history spread over the whole mood grid, 3.5 min a track. Its
+// lyrics count as already classified, since playlists leave unclassified songs
+// out; unscored() strips that for the live-lyrics tests.
 function history() {
   const songs = []
   let n = 0
@@ -61,13 +63,15 @@ function history() {
       const mood = [Math.round(v * 100) / 100, Math.round(a * 100) / 100]
       songs.push({
         song_id: `spotify:t${n}`, spotify_id: `t${n}`, title: `Track ${n}`, artist: 'Someone', genre: 'indie pop',
-        bpm: 80, duration_min: 3.5, lyric_valence: null, instrumental: false, mood, valence: mood[0], arousal: mood[1], source,
+        bpm: 80, duration_min: 3.5, lyric_valence: 0, lyricsChecked: true, lyricStatus: 'scored', instrumental: false, mood, valence: mood[0], arousal: mood[1], source,
       })
       n++
     }
   }
   return songs
 }
+
+const unscored = (songs) => songs.map((s) => ({ ...s, lyric_valence: null, lyricsChecked: false, lyricStatus: undefined }))
 
 const calm = (familiarity) => ({
   mood: ROUTES.Calm.start, goal: 'Calm', length: 30, genres: [],
@@ -138,7 +142,7 @@ describe('FR-3 playlists from the user\'s listening', () => {
 
   it('asks for lyric scores and keeps working when the service is offline', async () => {
     let asked = 0
-    const res = await generatePlaylist(calm(''), { personal: history(), scoreLyrics: async (songs) => { asked = songs.length; return {} } })
+    const res = await generatePlaylist(calm(''), { personal: unscored(history()), scoreLyrics: async (songs) => { asked = songs.length; return {} } })
     expect(asked).toBeGreaterThan(0)
     expect(asked).toBeLessThanOrEqual(40)
     expect(res.lyrics.offline).toBe(true)
@@ -321,49 +325,85 @@ describe('FR-3 Liked Songs (user-library-read)', () => {
   })
 })
 
-describe('FR-3 safety: every song of theirs in the playlist gets a lyric check', () => {
+describe('FR-3 iso path reaches both ends', () => {
+  it('opens with the song nearest the start, not just the one farthest from the goal', () => {
+    const start = [-0.6, -0.65], goal = [0.6, 0.5]
+    // A far-off song (top-left) is farthest from the goal but nowhere near the start.
+    const pool = [
+      { song_id: 'far', valence: -0.9, arousal: 0.9, duration_min: 3 },
+      { song_id: 'start', valence: -0.55, arousal: -0.6, duration_min: 3 },
+      ...Array.from({ length: 12 }, (_, i) => ({ song_id: i, valence: -0.5 + i * 0.1, arousal: -0.5 + i * 0.09, duration_min: 3 })),
+    ]
+    const pl = orderPlaylist(pool, start, goal, 30)
+    expect(pl[0].song_id).toBe('start')
+    for (let i = 1; i < pl.length; i++) expect(distance(pl[i], goal)).toBeLessThanOrEqual(distance(pl[i - 1], goal))
+  })
+
+  it('borrows catalog songs when the user\'s music stops short of the start and goal', async () => {
+    // Only mid-grid songs: the nearest is 0.32 from the Calm start (0.14 from the goal).
+    const mid = history().filter((s) => Math.abs(s.valence) <= 0.3 && Math.abs(s.arousal) <= 0.3)
+    const res = await generatePlaylist(calm(''), { personal: mid, expand: async () => null })
+    const own = (p) => Math.min(...mid.map((s) => distance(s, p)))
+    expect(distance(res.playlist[0], res.start)).toBeLessThan(own(res.start))
+    expect(distance(res.playlist[0], res.start)).toBeLessThan(0.2)
+    expect(distance(res.playlist.at(-1), res.goal)).toBeLessThanOrEqual(own(res.goal))
+  })
+})
+
+describe('FR-3 lyrics first: only lyric-classified songs make the playlist', () => {
   // Three copies of the listening history (distinct titles), so plenty of
   // songs sit near the path beyond the first 40-song lyric shortlist.
-  const big = () => [0, 1, 2].flatMap((k) => history().map((s) => ({
+  const big = () => [0, 1, 2].flatMap((k) => unscored(history()).map((s) => ({
     ...s, song_id: `${s.song_id}-${k}`, spotify_id: `${s.spotify_id}-${k}`, title: `${s.title} v${k}`, artist: `Artist ${k}-${s.spotify_id}`,
   })))
-  // Lyrics server stub: flags everything in the first request as self-harm,
-  // so the rebuild has to reach for songs outside the shortlist.
+  // Lyrics server stub: flags everything in the first request as self-harm and
+  // scores the rest, so playlists must come from later requests.
   const server = () => {
     const calls = []
     const flagged = new Set()
     const score = async (songs) => {
       calls.push(songs.map((s) => s.spotify_id))
       return Object.fromEntries(songs.map((s) => {
-        if (calls.length === 1) { flagged.add(s.spotify_id); return [s.spotify_id, { status: 'scored', flags: 'self_harm' }] }
-        return [s.spotify_id, { status: 'not_found' }]
+        if (calls.length === 1) { flagged.add(s.spotify_id); return [s.spotify_id, { status: 'scored', lyric_valence: 0, flags: 'self_harm' }] }
+        return [s.spotify_id, { status: 'scored', lyric_valence: 0.1, llm_valence: 0.1, flags: '' }]
       }))
     }
     return { calls, flagged, score }
   }
 
-  it('checks songs the rebuild pulls in from outside the shortlist', async () => {
+  it('keeps scoring along the path and uses only songs whose lyrics were classified', async () => {
     const srv = server()
     const res = await generatePlaylist(calm(''), { personal: big(), scoreLyrics: srv.score })
     expect(srv.calls.length).toBeGreaterThan(1)
     expect(srv.calls[0].length).toBeLessThanOrEqual(40)
     const mine = res.playlist.filter((t) => t.source)
     expect(mine.length).toBeGreaterThan(0)
-    for (const t of mine) expect(t.lyricsChecked).toBe(true)
+    for (const t of mine) expect(t.lyricStatus).toBe('scored')
     expect(res.playlist.some((t) => srv.flagged.has(t.spotify_id))).toBe(false)
+    expect(res.classified).toBe(res.playlist.length)
     expect(res.lyrics.unchecked).toBe(0)
-    expect(res.lyrics.unread).toBe(mine.length) // all 'not_found' after the first pass
     // No song is sent twice.
     const sent = srv.calls.flat()
     expect(new Set(sent).size).toBe(sent.length)
   })
 
-  it('reports unchecked songs when the time budget runs out', async () => {
+  it('falls back to unchecked songs when the time budget runs out, and counts them', async () => {
     const srv = server()
     const res = await generatePlaylist(calm(''), { personal: big(), scoreLyrics: srv.score, totalBudgetMs: 0 })
     expect(srv.calls.length).toBe(1)
-    expect(res.lyrics.unchecked).toBeGreaterThan(0)
     expect(res.playlist.some((t) => srv.flagged.has(t.spotify_id))).toBe(false)
+    expect(res.playlist.length).toBeGreaterThan(0)
+    // Every song of theirs left unclassified is reported, so the UI can say so.
+    expect(res.lyrics.unchecked).toBe(res.playlist.filter((t) => t.source && !t.lyricsChecked).length)
+  })
+
+  it('prefers the user\'s classified songs over their unclassified ones', async () => {
+    // Half the history already classified, half fresh from Spotify.
+    const mixed = big().map((s, i) => (i % 2 ? s : { ...s, lyric_valence: 0, lyricsChecked: true, lyricStatus: 'scored' }))
+    const res = await generatePlaylist(calm(''), { personal: mixed })
+    const mine = res.playlist.filter((t) => t.source)
+    expect(mine.length).toBeGreaterThan(0)
+    expect(mine.every((t) => t.lyric_valence != null)).toBe(true)
   })
 
   it('stops after one request when the lyrics server is offline', async () => {
@@ -371,5 +411,40 @@ describe('FR-3 safety: every song of theirs in the playlist gets a lyric check',
     const res = await generatePlaylist(calm(''), { personal: big(), scoreLyrics: async () => { calls++; return {} } })
     expect(calls).toBe(1)
     expect(res.lyrics.offline).toBe(true)
+  })
+})
+
+// Regression: lyrics-first used to drop every unclassified song of the user's,
+// and songs from new artists (fresh from Spotify search) are always
+// unclassified until the lyrics service reads them, so "New" playlists had
+// no new artists when the service was offline or slow.
+describe('FR-3 new artists survive lyrics-first', () => {
+  const fresh = () => unscored(history()).map((s, i) => ({ ...s, artist: `Artist ${i}`, source: ['top', 'similar', 'genre'][i % 3] }))
+  const isNew = (t) => t.source === 'similar' || t.source === 'genre'
+
+  it('keeps new-artist songs when the lyrics service is offline', async () => {
+    const res = await generatePlaylist(calm('new'), { personal: fresh(), scoreLyrics: async () => ({}) })
+    expect(res.lyrics.offline).toBe(true)
+    expect(res.playlist.filter(isNew).length).toBeGreaterThan(0)
+    expect(res.playlist.some((t) => t.source === 'top')).toBe(false)
+  })
+
+  it('keeps new-artist songs with no lyrics service at all', async () => {
+    const res = await generatePlaylist(calm('new'), { personal: fresh() })
+    expect(res.playlist.filter(isNew).length).toBeGreaterThan(0)
+  })
+
+  it('keeps new-artist songs Genius has no lyrics for', async () => {
+    const notFound = async (songs) => Object.fromEntries(songs.map((s) => [s.spotify_id, { status: 'not_found' }]))
+    const res = await generatePlaylist(calm('new'), { personal: fresh(), scoreLyrics: notFound })
+    expect(res.playlist.filter(isNew).length).toBeGreaterThan(0)
+  })
+
+  it('"New" sends new-artist songs for lyric scoring, never top tracks', async () => {
+    const sent = []
+    const record = async (songs) => { sent.push(...songs); return Object.fromEntries(songs.map((s) => [s.spotify_id, { status: 'scored', lyric_valence: 0 }])) }
+    await generatePlaylist(calm('new'), { personal: fresh(), scoreLyrics: record })
+    expect(sent.length).toBeGreaterThan(0)
+    expect(sent.every(isNew)).toBe(true)
   })
 })

@@ -26,7 +26,9 @@ ROUTES = {
     "Focus": {"start": (-0.1, 0.5), "end": (0.2, 0.0)},
     "Sleep": {"start": (-0.2, 0.3), "end": (0.2, -0.8)},
     "Uplift": {"start": (-0.5, -0.4), "end": (0.6, 0.5)},
-    "Release": {"start": (-0.6, -0.2), "end": (0.3, -0.1)},
+    # Waypoint: energy climbs to a sad, intense peak, then settles (spec
+    # section 3). Used by the web planner (frontend/src/logic/planner.js).
+    "Release": {"start": (-0.6, -0.2), "end": (0.3, -0.1), "via": ((-0.2, 0.25),)},
 }
 
 # BPM hard filter for the END ("settle") stage of each route. The start of a
