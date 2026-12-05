@@ -170,6 +170,19 @@ const END_SLACK = 0.1
 // How strongly a middle pick is pulled toward its point on the start -> goal line.
 const PATH_WEIGHT = 1
 
+// Smallest / largest value in a list, with a loop. Math.min(...list) passes
+// every value as an argument and overflows the call stack at ~130k songs.
+function minOf(values) {
+  let m = Infinity
+  for (const v of values) if (v < m) m = v
+  return m
+}
+function maxOf(values) {
+  let m = -Infinity
+  for (const v of values) if (v > m) m = v
+  return m
+}
+
 const randomOf = (list, rand) => list[Math.min(list.length - 1, Math.floor(rand() * list.length))]
 
 // Variety between near-equal songs (rand given): among the songs a slot may
@@ -178,7 +191,7 @@ const randomOf = (list, rand) => list[Math.min(list.length - 1, Math.floor(rand(
 // count as near-equal (PICK_MARGIN, END_SLACK) and the iso order do not.
 function freshest(list, artistOf, used, recentArtists) {
   const uses = (s) => used.get(artistOf(s)) || 0
-  const least = Math.min(...list.map(uses))
+  const least = minOf(list.map(uses))
   const rare = list.filter((s) => uses(s) === least)
   const notRecent = rare.filter((s) => !recentArtists.has(artistOf(s)))
   return notRecent.length ? notRecent : rare
@@ -199,12 +212,12 @@ export function orderPlaylist(candidates, start, goal, length, { quality = null,
   const after = sorted.map((s) => s.duration_min)
   for (let j = after.length - 2; j >= 0; j--) after[j] += after[j + 1]
   const can = sorted.map((s, j) => j).filter((j) => j === 0 || after[j] >= length - LENGTH_TOLERANCE_MIN)
-  const near = Math.min(...can.map((j) => distance(sorted[j], start)))
+  const near = minOf(can.map((j) => distance(sorted[j], start)))
   let opener = can.find((j) => distance(sorted[j], start) === near)
   if (rand) {
     const score = (s) => (quality ? quality(s) : 0)
     const ties = can.filter((j) => distance(sorted[j], start) <= near + END_SLACK)
-    const best = Math.max(...ties.map((j) => score(sorted[j])))
+    const best = maxOf(ties.map((j) => score(sorted[j])))
     const keep = ties.filter((j) => score(sorted[j]) >= best - PICK_MARGIN)
     opener = randomOf(freshest(keep, (j) => artistOf(sorted[j]), used, recentArtists), rand)
     const a = artistOf(sorted[opener])
@@ -244,9 +257,9 @@ export function orderPlaylist(candidates, start, goal, length, { quality = null,
     // The opener is already drawn (index 0); draw the closer from the last slice.
     const slice = Array.from({ length: n - bounds[last] }, (_, k) => bounds[last] + k).filter((j) => j > 0)
     if (slice.length) {
-      const near = Math.min(...slice.map((j) => distance(pool[j], goal)))
+      const near = minOf(slice.map((j) => distance(pool[j], goal)))
       const ties = slice.filter((j) => distance(pool[j], goal) <= near + END_SLACK)
-      const best = Math.max(...ties.map(score))
+      const best = maxOf(ties.map(score))
       chosen[last] = drawFresh(ties.filter((j) => score(j) >= best - PICK_MARGIN))
     }
   }
@@ -270,7 +283,7 @@ export function orderPlaylist(candidates, start, goal, length, { quality = null,
       const score = (j) => (quality ? quality(pool[j]) : 0) - PATH_WEIGHT * distance(pool[j], ideal)
       const slice = Array.from({ length: Math.max(0, hi - lo + 1) }, (_, k) => lo + k)
       if (!slice.length) return c
-      const best = Math.max(...slice.map(score))
+      const best = maxOf(slice.map(score))
       // rand: draw from the near-best songs in this slice instead of always the top one.
       if (rand) return drawFresh(slice.filter((j) => score(j) >= best - PICK_MARGIN))
       return slice.find((j) => score(j) === best)

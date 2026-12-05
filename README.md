@@ -23,6 +23,7 @@ music-therapy-tool/
 ├── frontend/                  Web app (React + Vite), deployed to GitHub Pages
 │   ├── index.html             Page shell, including the GetSongBPM credit link
 │   ├── public/catalog.json    Song catalog exported by the notebook (no lyric text)
+│   ├── scripts/benchmark.mjs  Scaling benchmark (see M3/scaling.md)
 │   └── src/
 │       ├── App.jsx            Screen flow: login → disclaimer → questionnaire → [crisis] → playlist → session
 │       ├── screens/           One file per screen (questionnaire, playlist, guided session, history, crisis)
@@ -32,6 +33,7 @@ music-therapy-tool/
 │       ├── spotify.js         Spotify login (PKCE) and saving playlists
 │       ├── storage.js         Answers and mood ratings, kept per user on their device
 │       └── config.js          Mirrors src/tmr/config.py (routes, distress rule, Spotify scopes)
+├── M3/scaling.md             Measured scaling results
 ├── notebooks/
 │   └── 01_build_catalog.ipynb Data pipeline: MuSe → audio features (ReccoBeats) → lyrics (Genius)
 │                              → lyric emotion scores and Claude's reading → learned mood model
