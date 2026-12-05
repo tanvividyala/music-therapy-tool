@@ -1,8 +1,7 @@
 // FR-4: guided session. Plays in the browser (Spotify embed when the track is
 // resolved, otherwise a simulated timer) and shows stage label, commentary
 // and a visual for each track. Every track change updates all three.
-// The aura drifts to each track's mood colour; blinded pilot sessions keep it
-// still so the colour cannot reveal ordered vs shuffled.
+// The aura drifts to each track's mood colour.
 import { useEffect, useState } from 'react'
 import MoodGrid from '../components/MoodGrid.jsx'
 import MoodRibbon from '../components/MoodRibbon.jsx'
@@ -25,7 +24,7 @@ const COMMENTARY = {
   settle: (t) => `Settling in. “${t.title}” is close to your goal. Let yourself stay here and enjoy it.`,
 }
 
-export default function Session({ result, blinded, onEnd, onNudge = null }) {
+export default function Session({ result, onEnd, onNudge = null }) {
   const { playlist, start, goal } = result
   const [i, setI] = useState(0)
   const [elapsed, setElapsed] = useState(0) // seconds, simulated playback
@@ -34,7 +33,7 @@ export default function Session({ result, blinded, onEnd, onNudge = null }) {
   const [told, setTold] = useState({}) // track index -> feedback label given this session
   const track = playlist[i]
   const durSec = track.duration_min * 60
-  useAura(blinded ? start : [track.valence, track.arousal], goal)
+  useAura([track.valence, track.arousal], goal)
 
   const go = (n) => {
     setDir(n < i ? 'prev' : 'next')
@@ -60,18 +59,16 @@ export default function Session({ result, blinded, onEnd, onNudge = null }) {
 
   return (
     <section className="session">
-      {!blinded && <MoodRibbon playlist={playlist} current={i} />}
+      <MoodRibbon playlist={playlist} current={i} />
       <div className="session-body">
         <div className="session-now">
           <p className="muted num">Track {i + 1} of {playlist.length}</p>
           {/* Keyed by track so each change replays the enter animation. */}
           <div key={i} className="track-swap" data-dir={dir}>
-          {!blinded && (
-            <h2 className={`stage-word stage-${track.stage}`} data-testid="stage-label">
-              <span className="visually-hidden">Stage: </span>
-              {track.stage.toUpperCase()}
-            </h2>
-          )}
+          <h2 className={`stage-word stage-${track.stage}`} data-testid="stage-label">
+            <span className="visually-hidden">Stage: </span>
+            {track.stage.toUpperCase()}
+          </h2>
           <div className="session-title">
             {track.image && (
               <a href={`https://open.spotify.com/track/${track.spotify_id}`} target="_blank" rel="noreferrer" aria-label={`Open ${track.title} in Spotify`}>
@@ -83,7 +80,7 @@ export default function Session({ result, blinded, onEnd, onNudge = null }) {
             </h3>
           </div>
           <p className="commentary" data-testid="commentary">
-            {blinded ? `Now playing “${track.title}”. Just listen and notice how you feel.` : COMMENTARY[track.stage](track)}
+            {COMMENTARY[track.stage](track)}
           </p>
           </div>
 
@@ -135,19 +132,17 @@ export default function Session({ result, blinded, onEnd, onNudge = null }) {
           )}
         </div>
 
-        {!blinded && (
-          <div className="session-grid">
-            <MoodGrid
-              path={playlist.map((t) => [t.valence, t.arousal])}
-              pathLabels={playlist.map((t, n) => ({ n: n + 1, title: t.title, artist: t.artist, stage: t.stage }))}
-              current={[track.valence, track.arousal]}
-              markers={[
-                { label: 'start', point: start, color: 'var(--color-start)' },
-                { label: 'goal', point: goal, color: 'var(--color-goal)' },
-              ]}
-            />
-          </div>
-        )}
+        <div className="session-grid">
+          <MoodGrid
+            path={playlist.map((t) => [t.valence, t.arousal])}
+            pathLabels={playlist.map((t, n) => ({ n: n + 1, title: t.title, artist: t.artist, stage: t.stage }))}
+            current={[track.valence, track.arousal]}
+            markers={[
+              { label: 'start', point: start, color: 'var(--color-start)' },
+              { label: 'goal', point: goal, color: 'var(--color-goal)' },
+            ]}
+          />
+        </div>
       </div>
     </section>
   )

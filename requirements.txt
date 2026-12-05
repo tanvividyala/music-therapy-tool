@@ -1,19 +1,26 @@
+# Everything: tests, the lyrics service and the data pipeline notebook.
+# Pinned to the versions the project was built and tested with (Python 3.11).
+
 # Tests
-pytest
+pytest==7.4.4
+numpy==2.4.6
 
 # Data pipeline notebook (notebooks/01_build_catalog.ipynb)
-jupyter
-pandas
-pyarrow            # Parquet files in data/interim/
-requests
-python-dotenv      # reads .env
-kaggle             # optional: downloads the MuSe CSV
+jupyterlab==4.3.6
+notebook==7.3.3
+pandas==2.2.3
+pyarrow==19.0.1        # Parquet files in data/interim/
+requests==2.32.3
+python-dotenv==1.2.2   # reads .env
 lyricsgenius==3.18.1   # 3.18 removed the verbose= option
-langdetect
-transformers       # lyric emotion classifier
-torch
-scikit-learn
-joblib
-matplotlib
-anthropic          # Claude reads lyrics (src/tmr/llm_lyrics.py)
-pydantic
+langdetect==1.0.9
+transformers==4.57.3   # lyric emotion classifier
+torch==2.6.0
+scikit-learn==1.7.2
+joblib==1.5.1
+matplotlib==3.10.1
+anthropic==0.103.1     # Claude reads lyrics and checks playlists
+pydantic==2.12.5
+
+# Optional, not installed by default: `pip install kaggle` lets the notebook
+# download the MuSe CSV itself (set KAGGLE_USERNAME / KAGGLE_KEY in .env).

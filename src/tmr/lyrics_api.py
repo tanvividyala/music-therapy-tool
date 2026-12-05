@@ -4,42 +4,55 @@ Run from the repo root, next to the Vite dev server:
 
     PYTHONPATH=src python3 -m tmr.lyrics_api
 
-POST /lyric-scores  {"tracks": [{"spotify_id", "title", "artist", "audio"?}, ...]}  (max 40)
- -> {"scores": {spotify_id: {"status", "lyric_valence"?, "lyric_arousal"?, "emotions"?,
-                             "llm_valence"?, "llm_arousal"?, "lyric_theme"?, "mood_tags"?, "flags"?}}}
-audio: the track's ReccoBeats features and bpm, used only for Claude's mood tags.
+POST /lyric-scores  {"tracks": [{"spotify_id", "title", "artist"}, ...]}  (max 40)
+ -> {"scores": {spotify_id: {"status", "lyric_valence"?, "lyric_arousal"?, "emotions"?, "flags"?,
+                             "llm_valence"?, "llm_arousal"?, "lyric_theme"?, "mood_tags"?}}}
+    Genius lyrics, scored by the DistilRoBERTa emotion classifier and the theme
+    keyword flags. No Claude call. (llm_* and mood_tags appear only on songs
+    cached from before Claude moved to the playlist check.)
+POST /verify-playlist  {"goal": {"name", "start", "end"},
+                        "tracks": [{"spotify_id", "title", "artist", "stage", "mood"?, "audio"?}, ...]}  (max 40)
+ -> {"verdicts": {spotify_id: {"fits", "reason", "mood_tags", "lyric_theme", "flags"}}, "llm": bool}
+    One Claude call checks the whole finished playlist (tmr.llm_verify): mood
+    tags and themes for each song, and which songs don't fit their stage. The
+    app swaps those out. Empty verdicts when Claude is off or unavailable.
+POST /sessions      {session}  (the app's record, frontend/src/storage.js)  -> 201 {"saved": session_id}
+DELETE /sessions/<session_id>  -> {"deleted": bool}
+    Stores the session and its playlist items in pilot.db (tmr.pilot; FT-1).
+    Validated first; a bad record gets 400 and nothing is written. Write and
+    delete only: there is no endpoint that reads sessions back (NFR-2).
 GET  /health        -> {"ok": true, "genius": bool, "llm": bool, "llm_available": bool}
 
-If ANTHROPIC_API_KEY is set in .env, Claude also reads each lyric
-(tmr.llm_lyrics) and, at the same time, tags how the song feels from its lyrics
-and audio (tmr.llm_tags; the top 3 tags go into the song's explanation).
-Without it, songs get the emotion classifier's scores only.
+Claude is used once per playlist, not per song, so its cost doesn't grow with
+the user's library (ridge and the classifier do the narrowing). If ANTHROPIC_API_KEY
+is not set, or Claude stops answering (out of credits, bad key, rate limited;
+tmr.llm_lyrics.ClaudeBreaker), the playlist is shown unchecked.
 
-If Claude stops answering (out of credits, bad key, rate limited), a circuit
-breaker (tmr.llm_lyrics.ClaudeBreaker) switches it off for a while instead of
-failing on every song. Songs scored meanwhile are marked llm_missing, and the
-app scores them with the ridge model trained without Claude's inputs. They are
-re-scored with Claude once it is back.
-
-Lyric text is fetched from Genius, scored in memory and dropped: it is never
-written to disk, logged or sent back (spec section 5). It is sent to the Claude
-API for scoring, without the title or artist. Only the derived scores
-are cached, in data/raw/live_lyric_scores.json (gitignored), so repeat
-requests are instant. The Genius token stays on this server, never in the browser.
+Lyric text is fetched from Genius and only ever held in memory: never written
+to disk, logged or sent back (spec section 5). Recently read lyrics are kept in
+memory for an hour so the playlist check needn't fetch them again. They are sent
+to the Claude API for the check, without the title or artist. Only the derived
+scores are cached on disk, in data/raw/live_lyric_scores_v3.json (gitignored),
+so repeat requests are instant. The Genius token stays on this server, never in
+the browser.
 """
 
 import json
 import os
 import threading
+import time
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from dotenv import load_dotenv
 
-from tmr.llm_lyrics import ClaudeBreaker, make_client, score_lyrics_llm
-from tmr.llm_tags import tag_song, top_tags
-from tmr.lyrics import EMOTION_MODEL, looks_english, score_song
+from tmr.llm_lyrics import ClaudeBreaker, make_client
+from tmr.llm_verify import verify_playlist
+from tmr.lyrics import EMOTION_MODEL, find_lyrics, looks_english, score_song
+from tmr.pilot import create_pilot, delete_session, save_session
+from tmr.validate import DataError
 
 ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(ROOT / ".env")
@@ -50,9 +63,11 @@ ALLOWED_ORIGINS = set(filter(None, os.environ.get(
     "http://127.0.0.1:5173,https://tanvividyala.github.io",
 ).split(",")))
 MAX_TRACKS = 40
-WORKERS = 10  # each song now also waits on a Claude call (a few seconds), so run more at once
+WORKERS = 10  # songs fetched from Genius at once
 # v3: entries also carry emotion probabilities, Claude's scores and mood tags.
 CACHE_PATH = ROOT / "data" / "raw" / "live_lyric_scores_v3.json"
+PILOT_DB = os.environ.get("MUISO_PILOT_DB", str(ROOT / "pilot.db"))   # gitignored (*.db)
+_pilot_lock = threading.Lock()
 
 _cache_lock = threading.Lock()
 _model_lock = threading.Lock()
@@ -60,15 +75,43 @@ _cache = json.loads(CACHE_PATH.read_text()) if CACHE_PATH.exists() else {}
 _genius = None
 _classifier = None
 _is_english = None
-_llm = None
+_client = None   # Anthropic client, or None when ANTHROPIC_API_KEY is not set
 _breaker = ClaudeBreaker(cooldown=float(os.environ.get("MUISO_LLM_COOLDOWN", "900")))
 AUDIO_KEYS = {"bpm", "energy", "valence", "danceability", "acousticness", "instrumentalness",
               "speechiness", "loudness", "mode"}
+STAGES = {"match", "shift", "settle"}
+
+
+class LyricMemory:
+    """Recently read lyrics, in memory only (never on disk), so the playlist
+    check can reuse what /lyric-scores just fetched. Oldest dropped first."""
+
+    def __init__(self, max_items=3000, ttl=3600, clock=time.monotonic):
+        self._items, self._max, self._ttl, self._clock = OrderedDict(), max_items, ttl, clock
+        self._lock = threading.Lock()
+
+    def put(self, key, text):
+        with self._lock:
+            self._items[key] = (self._clock(), text)
+            self._items.move_to_end(key)
+            while len(self._items) > self._max:
+                self._items.popitem(last=False)
+
+    def get(self, key):
+        with self._lock:
+            hit = self._items.get(key)
+            if hit is None or self._clock() - hit[0] > self._ttl:
+                self._items.pop(key, None)
+                return None
+            return hit[1]
+
+
+_lyrics = LyricMemory()
 
 
 def _setup():
     """Load Genius, the emotion classifier, language detection and Claude once."""
-    global _genius, _classifier, _is_english, _llm
+    global _genius, _classifier, _is_english, _client
     token = os.environ.get("GENIUS_ACCESS_TOKEN")
     if not token:
         raise SystemExit("GENIUS_ACCESS_TOKEN is not set in .env")
@@ -84,22 +127,7 @@ def _setup():
 
     _is_english = lambda text: looks_english(text, detect)  # noqa: E731
 
-    client = make_client()
-    if client is not None:
-        def llm(text, audio):
-            # Lyric scores and mood tags are two independent calls: run them together.
-            with ThreadPoolExecutor(2) as pool:
-                scores = pool.submit(_breaker.call, score_lyrics_llm, client, text)
-                tags = pool.submit(_breaker.call, tag_song, client, text, audio)
-                out = scores.result()
-                try:
-                    tag_list = tags.result()
-                except Exception:
-                    tag_list = None   # tags are only for the explanation
-            if out and tag_list:
-                out = {**out, "mood_tags": top_tags(tag_list)}
-            return out
-        _llm = llm
+    _client = make_client()
 
 
 def _classify(chunk_list):
@@ -118,12 +146,11 @@ def _score_one(track):
     sid = track["spotify_id"]
     with _cache_lock:
         hit = _cache.get(sid)
-    # A song scored while Claude was down is redone once Claude is back.
-    if hit is not None and not (hit.get("llm_missing") and _llm and _breaker.available):
+    if hit is not None:
         return sid, hit
     try:
-        llm = (lambda text: _llm(text, _audio(track))) if _llm else None
-        result = score_song(_genius, _classify, track["title"], track["artist"], _is_english, llm=llm)
+        result = score_song(_genius, _classify, track["title"], track["artist"], _is_english,
+                            keep_text=lambda text: _lyrics.put(sid, text))
     except Exception:
         return sid, {"status": "error"}  # not cached: worth retrying later
     with _cache_lock:
@@ -145,13 +172,50 @@ def score_tracks(tracks):
     return scores
 
 
+def _lyric_text(track):
+    """The song's lyric from memory, else from Genius (kept in memory). None if none."""
+    sid = track["spotify_id"]
+    text = _lyrics.get(sid)
+    if text is None:
+        with _cache_lock:
+            known = (_cache.get(sid) or {}).get("status")
+        if known in ("not_found", "rejected_match", "instrumental", "non_english"):
+            return None   # already looked up: no usable lyric
+        try:
+            _, text = find_lyrics(_genius, track["title"], track["artist"], _is_english)
+        except Exception:
+            return None
+        if text:
+            _lyrics.put(sid, text)
+    return text
+
+
+def check_playlist(goal, tracks):
+    """FR-3: one Claude call over the whole playlist -> {spotify_id: verdict}.
+    Empty when Claude is off, unavailable or declines."""
+    tracks = [t for t in tracks if t.get("spotify_id") and t.get("title") and t.get("artist")][:MAX_TRACKS]
+    if not tracks or _client is None or not _breaker.available:
+        return {}
+    with ThreadPoolExecutor(WORKERS) as pool:
+        texts = list(pool.map(_lyric_text, tracks))
+    songs = [{"stage": t.get("stage") if t.get("stage") in STAGES else "",
+              "mood": t.get("mood"), "audio": _audio(t), "lyrics": text}
+             for t, text in zip(tracks, texts)]
+    goal = {k: str(goal.get(k, ""))[:60] for k in ("name", "start", "end")} if isinstance(goal, dict) else {}
+    try:
+        verdicts = _breaker.call(verify_playlist, _client, goal, songs)
+    except Exception:
+        return {}   # breaker open, API error or timeout: the playlist is shown unchecked
+    return {t["spotify_id"]: v for t, v in zip(tracks, verdicts or []) if v}
+
+
 class Handler(BaseHTTPRequestHandler):
     def _cors(self):
         origin = self.headers.get("Origin", "")
         if origin in ALLOWED_ORIGINS:
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
 
     def _json(self, status, body):
@@ -170,21 +234,60 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            return self._json(200, {"ok": True, "genius": _genius is not None, "llm": _llm is not None,
-                                     "llm_available": _llm is not None and _breaker.available})
+            return self._json(200, {"ok": True, "genius": _genius is not None, "llm": _client is not None,
+                                     "llm_available": _client is not None and _breaker.available})
         self._json(404, {"error": "not found"})
 
-    def do_POST(self):
-        if self.path != "/lyric-scores":
+    def _body(self):
+        length = min(int(self.headers.get("Content-Length", "0")), 200_000)
+        body = json.loads(self.rfile.read(length) or b"{}")
+        if not isinstance(body, dict) or not isinstance(body.get("tracks", []), list):
+            raise ValueError
+        return body
+
+    def _pilot(self, action, arg):
+        """Run a pilot.db write; one connection per request, one writer at a time."""
+        with _pilot_lock:
+            conn = create_pilot(PILOT_DB)
+            try:
+                return action(conn, arg)
+            finally:
+                conn.close()
+
+    def do_DELETE(self):
+        if not self.path.startswith("/sessions/"):
             return self._json(404, {"error": "not found"})
         try:
-            length = min(int(self.headers.get("Content-Length", "0")), 200_000)
-            body = json.loads(self.rfile.read(length) or b"{}")
-            tracks = body.get("tracks", [])
-            if not isinstance(tracks, list):
-                raise ValueError
+            deleted = self._pilot(delete_session, self.path[len("/sessions/"):])
+        except DataError as e:
+            return self._json(400, {"error": str(e)})
+        self._json(200, {"deleted": deleted})
+
+    def do_POST(self):
+        if self.path == "/sessions":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length > 200_000:
+                    raise ValueError
+                session = json.loads(self.rfile.read(length) or b"null")
+                self._pilot(save_session, session)
+            except (ValueError, json.JSONDecodeError) as e:   # DataError is a ValueError
+                detail = str(e) if isinstance(e, DataError) else "expected a session object"
+                return self._json(400, {"error": detail})
+            print(f"pilot.db: saved session with {len(session.get('items', []))} items", flush=True)
+            return self._json(201, {"saved": session["session_id"]})
+        if self.path not in ("/lyric-scores", "/verify-playlist"):
+            return self._json(404, {"error": "not found"})
+        try:
+            body = self._body()
         except (ValueError, json.JSONDecodeError):
             return self._json(400, {"error": "expected {\"tracks\": [...]}"})
+        tracks = [t for t in body.get("tracks", []) if isinstance(t, dict)]
+        if self.path == "/verify-playlist":
+            verdicts = check_playlist(body.get("goal"), tracks)
+            misfits = sum(not v["fits"] for v in verdicts.values())
+            print(f"playlist check: {len(verdicts)} songs, {misfits} misfits", flush=True)
+            return self._json(200, {"verdicts": verdicts, "llm": bool(verdicts)})
         scores = score_tracks(tracks)
         counts = {}
         for v in scores.values():
@@ -201,7 +304,7 @@ def main():
     print("Loading Genius client and emotion model (first run downloads ~330 MB)…")
     _setup()
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    print("Claude lyric scoring:", "on" if _llm else "off (no ANTHROPIC_API_KEY)")
+    print("Claude playlist check:", "on" if _client else "off (no ANTHROPIC_API_KEY)")
     print(f"Muiso lyric scores on http://127.0.0.1:{PORT}  (allowed: {', '.join(sorted(ALLOWED_ORIGINS))})")
     server.serve_forever()
 

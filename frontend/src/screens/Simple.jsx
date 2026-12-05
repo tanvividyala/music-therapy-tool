@@ -80,8 +80,9 @@ export function Disclaimer({ onAccept }) {
       <p>If you are struggling, please reach out to a professional:</p>
       <CrisisList />
       <p>
-        Your questionnaire answers and mood ratings are stored only on this device, linked to your account, and are
-        never shared with Spotify or any third party.
+        Your questionnaire answers and mood ratings are stored on this device, linked to your account. When Muiso’s
+        own session service is running, a copy is kept there under a random ID with no link to you. They are never
+        shared with Spotify or any third party, and deleting your data removes both.
       </p>
       <label className="check">
         <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} /> I understand that

@@ -1,7 +1,7 @@
 /* Hallmark · shape: app screen · genre: atmospheric · theme: custom · redesign: full
  * idea: "the aura is the iso principle: a mood-coloured glow that starts where you are and settles where you are going" · vibe: "zen, pastel green, soft aura, unhurried"
  * paper: oklch(96.8% 0.016 165) · accent: oklch(47% 0.085 172) · display: Afacad · body: Figtree
- * nav: top bar, wordmark and four account links · signature: the mood ribbon and the mood-coloured grid, which paint the aura · states: loading, empty pilot, save error, disabled submit
+ * nav: top bar, wordmark and four account links · signature: the mood ribbon and the mood-coloured grid, which paint the aura · states: loading, save error, disabled submit
  * axes: light/geometric-sans/chromatic-green · posture: committed (the pastel paper family carries the surfaces; the aura is a declared surface) · contrast: pass · v2.0.0 */
 /* Hallmark · pre-emit critique: P4 H4 E4 S4 R4 V4 · weakest: S, a sage wellness palette is the category default; the user pinned pastel green, so the aura carries the specificity: every glow, tile and ribbon band is a real mood point */
 /* Hallmark · dismissed 49 · nowrap is set on .btn and the render tier holds "Continue in demo mode (no Spotify)" on one line at 320px */
@@ -502,30 +502,16 @@ button.link:hover { color: var(--color-ink); text-decoration: underline; text-de
 /* The "now playing" dot glides along the path instead of jumping. */
 .session-grid .moodgrid-current { transition: cx 700ms var(--ease-in-out), cy 700ms var(--ease-in-out); }
 
-/* ---------- Debrief and pilot ---------- */
-
-.debrief { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: var(--space-2xl); align-items: start; }
-.debrief-grid { display: grid; gap: var(--space-md); justify-items: start; }
-.debrief-form { display: grid; gap: var(--space-lg); padding-top: var(--space-3xl); }
-
-.pilot { display: grid; gap: var(--space-lg); }
-.pilot h3 { margin-top: var(--space-lg); }
-.table-wrap { overflow-x: auto; }
-.table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
-.table th { text-align: left; font-weight: 600; color: var(--color-ink-2); white-space: nowrap; padding: var(--space-sm) var(--space-md) var(--space-sm) 0; }
-.table td { padding: var(--space-sm) var(--space-md) var(--space-sm) 0; border-top: var(--rule-hair) solid var(--color-rule); }
-
 /* ---------- Narrow screens ---------- */
 
 @media (max-width: 60rem) {
   .scopes-body { position: static; }
-  .login, .questionnaire, .playlist, .session-body, .debrief { grid-template-columns: minmax(0, 1fr); }
+  .login, .questionnaire, .playlist, .session-body { grid-template-columns: minmax(0, 1fr); }
   .login { min-height: auto; gap: var(--space-xl); }
   .login-mark { font-size: var(--text-6xl); }
   .step-mood, .playlist .moodgrid, .session-grid { position: static; }
   .playlist .moodgrid, .tracks { grid-column: 1; grid-row: auto; }
   .playlist .moodgrid { justify-self: center; }
-  .debrief-form { padding-top: 0; }
   .stage-word { font-size: var(--text-5xl); }
 }
 

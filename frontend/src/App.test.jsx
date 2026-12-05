@@ -94,12 +94,6 @@ it('FR-3: "How was this calculated?" explains the moods and returns to the playl
   expect(await screen.findByText(/Your Calm playlist/)).toBeTruthy()
 })
 
-it('SHELVED FR-6: the mood pilot is not offered in the app', async () => {
-  await toQuestionnaire()
-  expect(screen.queryByText(/Pilot study/)).toBeNull()
-  expect(screen.queryByText('Pilot results')).toBeNull()
-})
-
 it('FR-2: the safety question is yes/no, must be answered, and Yes alone shows crisis resources', async () => {
   await toQuestionnaire()
   clickGrid(78, 52)

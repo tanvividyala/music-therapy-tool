@@ -35,8 +35,3 @@ def create_catalog(path="catalog.db"):
     conn.execute(SONGS_SCHEMA)
     conn.commit()
     return conn
-
-
-def load_songs(conn):
-    """TODO: join MuSe, BPM and lyric scores on spotify_id, then insert rows."""
-    raise NotImplementedError("Data pipeline not built yet")

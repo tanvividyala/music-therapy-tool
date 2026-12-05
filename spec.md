@@ -14,13 +14,13 @@ Muiso follows the iso principle from music therapy: the playlist starts where th
 
 - A mood questionnaire, with crisis resources shown instead of a playlist when answers suggest severe distress.
 - Scoring songs on calming lyrics, BPM and genre, and ordering them from the user's current mood toward their goal, with an explanation for each song.
-- Saving the playlist to the user's Spotify account, plus a small pilot comparing before-and-after mood ratings for ordered and shuffled playlists.
+- Saving the playlist to the user's Spotify account.
 
 ### Out of scope
 
 - Diagnosing or treating mental health conditions. The tool is for everyday self-care.
 - Playing or analyzing song audio, since licensing limits access. Playback happens in Spotify.
-- Serving as a clinical trial. The mood comparison is a small pilot and is not sufficient as clinical evidence.
+- Serving as a clinical trial or measuring whether the playlists change mood.
 
 ## 2. The Questionnaire
 
@@ -49,6 +49,8 @@ Each goal defines a typical start mood, an end mood, and a path between them. Mo
 
 Note: "Hype" appears in the goal tags but has no route defined yet.
 
+The Path column is a plain-language summary, not a test criterion. What is tested is the start and end (V, A) points and the iso rule in UT-3: the first track is nearest the start, the last is nearest the end, and distance to the end never increases. Goal is a categorical variable: one of {Calm, Focus, Sleep, Uplift, Release, Hype}, each mapped to the (V, A) points in this table.
+
 ## 4. Requirements
 
 Items marked `*` are the requirements to be graded.
@@ -57,25 +59,27 @@ Items marked `*` are the requirements to be graded.
 
 **FR-1 Spotify login (High).** The system will let the user sign in with Spotify via OAuth and keep them signed in across sessions until they log out.
 - Verify: after login and a browser restart, the user lands on the home page without re-authenticating.
+- On failure: if Spotify rejects the saved token (e.g. 401 expired), the app clears it and returns to the login screen with Spotify's error message.
 
 **FR-2 Mood questionnaire with crisis safeguard (High)\*.** The system will present a questionnaire that records current mood, stress level (1-10), goal state and session length. If answers meet the distress threshold, it shall show crisis resources (e.g., 988) before generating a playlist.
 - Verify: a test response above the threshold returns the crisis screen.
+- On bad input: a missing, non-numeric or out-of-range answer (outside 1-10) raises an error. It is never read as "no distress".
 
 **FR-3 Playlist generation (High)\*.** The system will score candidate songs on lyric calmness, BPM and genre match, and order them so the first song matches the user's current mood and the last matches their goal (iso principle). Each song shall include a one-sentence explanation.
-- Verify: for a test profile, mood scores change monotonically from start to goal, and every track has a non-empty explanation.
+- Verify: for a test profile, distance to the goal point never increases from track to track, and every track has a non-empty explanation.
+- On API failure: if Genius has no good lyric match, or Claude refuses, errors or times out, the song keeps its classifier scores. With no lyric scores at all, it is scored as an instrumental (BPM + MuSe arousal). If Claude reports out-of-credits or a bad key, further Claude calls are stopped for the session. Generation still finishes.
+- On bad data: a song with missing or out-of-range BPM, arousal or valence raises an error instead of being scored.
 
 **FR-4 Guided session (Medium).** The system will play the playlist in the browser and show on-screen commentary and visuals for each song naming its session stage (match, shift, settle).
 - Verify: each track change updates the stage label and commentary.
 
 **FR-5 Save to Spotify (Medium)\*.** The system will save the generated playlist to the user's Spotify account on request.
 - Verify: the playlist appears in the user's library with the same tracks in the same order.
-
-**FR-6 Mood pilot (Low).** After each session, the system will offer an optional debrief using the intake's mood and stress items. Pilot testers will complete one ordered and one shuffled session on different days, in random, blinded order. The system will compare each tester's mood change across the two sessions and log skipped debriefs. Distress-level answers will trigger crisis resources. This is a small feasibility pilot, not clinical evidence.
-- Verify: a test user's two sessions each show a mood change and the difference between them. Skipped debriefs are counted, and an above-threshold answer shows the crisis screen.
+- On API failure: if Spotify's newer playlist endpoints return 404, the app retries on the older ones. Any other error (e.g. 500) is shown to the user, not swallowed.
 
 ### Non-functional requirements
 
-**NFR-1 Performance (High)\*.** The system will generate a playlist within 60 seconds of questionnaire submission for 95% of requests.
+**NFR-1 Performance (High)\*.** The system will generate a playlist within 60 seconds of questionnaire submission for 95% of requests. Lyric scoring stops after 40 seconds and Claude's final check does not start after 56 seconds. Songs not scored in time use their fallback scores, so a playlist is still returned.
 
 **NFR-2 Privacy (High)\*.** Questionnaire answers and mood ratings will be stored only linked to the user's account, readable only by that user, and never shared with third parties. Only the Spotify scopes the features need shall be requested.
 
@@ -92,7 +96,7 @@ Items marked `*` are the requirements to be graded.
 - **MuSe** is a dataset for checking mood scores. It has 3 dimensions: valence (pleasantness), arousal (intensity of emotion) and dominance (how much control or power the emotion conveys). Spotify IDs are the join key.
 - **Genius API** supplies lyrics.
 - **GetSongBPM** combined with **ReccoBeats** supplies BPM for a larger reference set.
-- **Pilot data** comes from user questionnaire answers and records each playlist session and the pre and post mood ratings. It includes user session configurations.
+- **Session data** comes from user questionnaire answers and records each playlist session and its pre-session mood ratings.
 
 Sidenote: the model is still being trained on the dataset available so far. The plan is to use API calls instead of storing everything.
 
@@ -131,10 +135,9 @@ In the schema below, "raw" columns come straight from sources. "Derived" columns
 | Column | Type | Description |
 |---|---|---|
 | session_id | TEXT (UUID), PK | Random ID with no link to any identity |
-| consent, crisis_shown | BOOLEAN | Consent given. Whether the safety screen was triggered |
+| crisis_shown | BOOLEAN | Whether the safety screen was triggered |
 | pre_valence, pre_arousal, pre_stress, goal | INTEGER / TEXT | Questionnaire answers (goal is TEXT) |
-| condition | TEXT | `ordered` or `shuffled` |
-| post_valence, post_arousal, post_stress | INT, nullable | Ratings after listening |
+| consent, condition, post_valence, post_arousal, post_stress | nullable | Unused, always NULL. Left over from the removed pilot feature |
 
 **playlist_items** (`pilot.db`)
 
@@ -156,7 +159,13 @@ In the schema below, "raw" columns come straight from sources. "Derived" columns
 
 Three diagrams are planned. The images live in the original spec PDF and are not reproduced here. Descriptions follow.
 
-1. **User Flow Diagram.** Shows how the listener, Spotify and the recommender interact.
+1. **User Flow Diagram.** Shows how the listener, Spotify and the recommender interact. The actors are the listener, the Muiso frontend, the Muiso backend (scoring and planning), Spotify, and the lyric services (Genius and Claude).
+   1. The listener logs in with Spotify (OAuth with PKCE). Spotify returns a token with only the scopes in NFR-2 (FR-1).
+   2. The listener acknowledges the disclaimer (NFR-3).
+   3. The listener fills out the questionnaire. The frontend checks the answers for distress. If the threshold is met, the crisis screen (988) branches off here, and the listener can return to the questionnaire or continue (FR-2).
+   4. The frontend pulls the listener's top tracks and artists from Spotify and builds the candidate pool. Songs are scored using cached catalog scores, plus Genius and Claude for lyrics where available. Failures fall back as described in FR-3.
+   5. The planner orders the songs from the start mood to the goal mood and attaches explanations (FR-3), within 60 seconds (NFR-1).
+   6. The listener plays the session in the browser (FR-4) and can save it to Spotify, which creates a private playlist in the same order (FR-5).
 2. **Activity Diagram.** Shows how user interaction determines backend flow: the chronological order of user decisions, and how branches join on yes or no choices. It maps to most of the requirements, so each step can be checked against the end goal.
 3. **Component Diagram.** Shows which parts of the recommender talk to Spotify and which touch sensitive health-related data, plus how files and components interact.
 
@@ -168,29 +177,32 @@ Three diagrams are planned. The images live in the original spec PDF and are not
 - Preconditions: the distress rule is set in config. Current rule: the sum of the stress and wellbeing responses (all 1-10) is 21 or more, or any single response is 9 or more.
 - Steps: call `is_distress(answer)`, which returns True when answers suggest extreme distress. Inputs are the stress level (1-10) and the wellbeing slider answers (1 = No, 10 = Yes). If True, the app shows crisis resources instead of the playlist.
 - Expected: the function returns three answers for three test inputs: (a) stress 7, wellbeing 7/7 (sum 21) gives True, (b) stress 5, wellbeing 5/5 (sum 15) gives False, (c) stress 2, wellbeing 1/9 gives True.
+- Bad input: stress 11, stress missing or None, or a non-numeric wellbeing answer raises `DataError`. Wellbeing items may be left out (stress 8 alone gives False).
 - Postconditions: the function only returns a boolean. It does not save data or trigger playlist creation.
 
 **UT-2 Calm score** (traces to FR-3)
 - Preconditions: three song records exist: a slow song (60 BPM, arousal -0.6), a fast song (160 BPM, arousal +0.7), and an instrumental (`lyric_valence = NULL`).
 - Steps: call `calm_score(song)` on each.
 - Expected: all scores fall within [-1, 1]. The slow song scores higher than the fast song. The instrumental returns a score from BPM and MuSe arousal with no error.
+- Bad input: a NaN `lyric_valence` is treated as instrumental. Missing or zero BPM, missing arousal, or arousal outside [-1, 1] raises `DataError`.
 - Postconditions: song records are unchanged.
 
 **UT-3 Iso ordering** (traces to FR-3)
 - Preconditions: route is Calm. Start = (valence -0.4, arousal +0.6). Goal = (valence +0.4, arousal -0.4). Both points are fixed values passed in directly. 20 candidate songs, each with valence and arousal in [-1, 1] and a duration, totaling more than 30 minutes.
 - Steps: call `order_playlist(candidates, start, goal, length=30)`, where `length` is the session length in minutes.
 - Expected: first track is closest to the start point. Last track is closest to the goal point. Distance to the goal never increases between tracks. Total duration is within 27 to 33 minutes (+/-3 min, per NFR-5). Every track has a non-empty explanation.
+- Bad input: an empty pool returns an empty list. A pool shorter than the session length returns all usable songs, still in iso order and with explanations. A candidate with valence or arousal outside [-1, 1], a missing field, or a duration of 0 or less raises `DataError`, and so does `length=0`.
 - Postconditions: ordered list is returned. The candidate pool is unmodified.
 
 ### Functional tests
 
 **FT-1 Questionnaire to playlist** (traces to FR-1, FR-3, NFR-1, NFR-3, NFR-5)
-- Preconditions: test Spotify account exists. `catalog.db` is populated. User is logged out. Pilot consent is given.
+- Preconditions: test Spotify account exists. `catalog.db` is populated. User is logged out.
 - Steps:
   1. Log in with Spotify.
   2. Acknowledge the disclaimer.
   3. Submit: mood grid point (valence -0.4, arousal +0.6), stress = 6, goal = Calm, length = 30 min.
-- Expected: playlist appears within 60 seconds. It runs 27 to 33 minutes. It moves from the starting mood (-0.4, +0.6) toward the Calm end mood (+0.4, -0.4). Every track has an explanation.
+- Expected: playlist appears within 60 seconds. It runs 27 to 33 minutes. The first track is the one nearest (-0.4, +0.6), the last is the one nearest the Calm end point (+0.4, -0.4), and distance to (+0.4, -0.4) never increases between tracks. Every track has an explanation.
 - Postconditions: session and playlist items are stored in `pilot.db`, with positions in order.
 
 **FT-2 Crisis safeguard** (traces to FR-2, NFR-3)
@@ -210,7 +222,7 @@ Three diagrams are planned. The images live in the original spec PDF and are not
 
 ## 8. Notes for Implementation
 
-- Priority order follows the requirement priorities: High items (FR-1, FR-2, FR-3, NFR-1, NFR-2, NFR-3) first, then Medium (FR-4, FR-5, NFR-4, NFR-5), then Low (FR-6).
+- Priority order follows the requirement priorities: High items (FR-1, FR-2, FR-3, NFR-1, NFR-2, NFR-3) first, then Medium (FR-4, FR-5, NFR-4, NFR-5).
 - The graded requirements are FR-2, FR-3, FR-5, NFR-1, NFR-2 and NFR-3. Code and tests should cover these first.
 - The code does not need to be complete or fully working for the check-in. The grader looks for reasonable progress. Passing UT-1, UT-2 and UT-3 is the most achievable early target.
 - Keep the distress rule in config so the placeholder can be swapped without code changes.

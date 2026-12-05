@@ -3,7 +3,7 @@
 // swap the body for a fetch() to a Python backend and keep the same return shape.
 import { LENGTH_TOLERANCE_MIN, ROUTES } from '../config.js'
 import { loadCatalog, withMood } from './catalog.js'
-import { distToPath, orderPlaylist, routePath } from './planner.js'
+import { distance, distToPath, explain, orderPlaylist, routePath } from './planner.js'
 import { artistMatch, calmScore, genreMatch, leadArtist } from './scoring.js'
 import { chooseModel, estimateMood, intensity } from './mood.js'
 import { nonEnglish } from './language.js'
@@ -36,6 +36,59 @@ const LYRIC_BATCH = 40
 const LYRIC_PASSES = 6
 // Requests sent at once in a pass (the server scores each with 10 workers).
 const LYRIC_PARALLEL = 2
+
+// FR-3 playlist check: Claude reads the finished playlist in one call and flags
+// songs that don't fit their stage; the planner re-runs without them. At most
+// VERIFY_ROUNDS calls (the second checks only the replacements), and only
+// while VERIFY_MIN_MS remain before verifyDeadlineMs (NFR-1: 60 s in all).
+const VERIFY_ROUNDS = 2
+const VERIFY_MIN_MS = 5000
+// Quality bonus for songs Claude already approved, so a rebuild swaps only the
+// misfits' slots instead of redrawing the whole playlist.
+const KEEP_BONUS = 1
+const idOf = (s) => s.spotify_id || s.song_id
+
+/** A mood point in words, for the playlist check's goal line. */
+function moodWords([v, a]) {
+  const feel = v < -0.3 ? 'unpleasant' : v > 0.3 ? 'pleasant' : 'neutral'
+  const energy = a < -0.3 ? 'low energy' : a > 0.3 ? 'high energy' : 'moderate energy'
+  return `${feel}, ${energy}`
+}
+
+/**
+ * Swap each misfit, in place, for the unused song nearest its mood point (and
+ * within SWAP_REACH of it, from the same filtered pool the planner drew on) whose distance to the goal lies between its neighbours' (so the iso order
+ * holds, FR-3), preferring a different artist from its neighbours. Approved
+ * songs all stay. null = an end song is a misfit, no candidate fits a slot, or
+ * the length leaves NFR-5's tolerance: the caller rebuilds the playlist instead.
+ */
+const SWAP_REACH = 0.35
+export function swapMisfits(built, misfitIds, exclude, length) {
+  const { start, goal } = built
+  const candidates = built.swapPool || built.candidates
+  const out = [...built.playlist]
+  const used = new Set(out.map(idOf))
+  for (let i = 0; i < out.length; i++) {
+    const bad = out[i]
+    if (!misfitIds.has(idOf(bad))) continue
+    if (i === 0 || i === out.length - 1) return null // the ends anchor the iso path: re-plan
+    const [a, b] = [distance(out[i - 1], goal), distance(out[i + 1], goal)]
+    const [lo, hi] = [Math.min(a, b), Math.max(a, b)]
+    const near = new Set([leadArtist(out[i - 1]), leadArtist(out[i + 1])])
+    const at = [bad.valence, bad.arousal]
+    const cost = (c) => distance(c, at) + (near.has(leadArtist(c)) ? 0.1 : 0)
+    const pick = candidates
+      .filter((c) => !used.has(idOf(c)) && !exclude.has(idOf(c)) && distance(c, at) <= SWAP_REACH && distance(c, goal) >= lo && distance(c, goal) <= hi)
+      .sort((x, y) => cost(x) - cost(y))[0]
+    if (!pick) return null
+    used.add(idOf(pick))
+    out[i] = { ...pick, stage: bad.stage, explanation: explain(pick, bad.stage, start, goal) }
+  }
+  if (Math.abs(minutes(out) - length) > LENGTH_TOLERANCE_MIN) return null
+  return { ...built, playlist: out }
+}
+
+const mergeFlags = (...all) => [...new Set(all.flatMap((f) => String(f || '').split(',')).filter(Boolean))].sort().join(',')
 
 /**
  * Lyrics classified: the song has lyric scores (emotion classifier or Claude).
@@ -187,13 +240,32 @@ function blendPool(tiers, catalogAll, start, goal, length, tol, taste) {
  * options.nudges = { song_id: [dValence, dArousal] }, the user's mood feedback (storage.getNudges).
  * options.onStage(stage) = progress for the load screen: 'lyrics', then 'ordering'.
  * options.totalBudgetMs = stop lyric passes after this long (NFR-1: playlist within 60 s).
+ * options.verify(goal, playlist, { timeoutMs }) = Claude's check of the finished
+ * playlist (lyrics.verifyPlaylist): { spotify_id: { fits, mood_tags, lyric_theme, flags } }.
+ * options.verifyDeadlineMs = no check starts after this long; leaves the rest of the 60 s.
+ * result.check = { rounds, checked, replaced, unchecked, offline } when verify is given.
  * result.lyrics = { asked, scored, offline, passes, unchecked, unread }: unchecked = the
  * user's songs in the playlist never sent for lyric scoring (budget ran out);
  * unread = sent, but Genius had no usable lyrics (not found, non-English, error).
+ * options.startedAt = performance.now() when the questionnaire was submitted, so the
+ * budgets (and elapsedMs) include work done before this call (NFR-1 counts from submission).
+ * Every outside call (expand, scoreLyrics, verify) has a hard deadline inside the budget,
+ * so a service that never answers can't push the playlist past 60 s.
  * Returns { playlist, start, goal, elapsedMs, catalogSource, catalogSize, personalSize, ... }.
  */
-export async function generatePlaylist(answers, { personal = [], scoreLyrics = null, expand = null, taste = null, budgetMs = 35000, totalBudgetMs = 55000, rand = null, recent = [], recentArtists = [], nudges = null, onStage = () => {} } = {}) {
-  const t0 = performance.now()
+/** NFR-1: resolve to `fallback` if `promise` hasn't settled by `deadline`
+ * (a performance.now() time), so a hung service can't hold the playlist. */
+export function withDeadline(promise, deadline, fallback) {
+  const ms = Math.max(0, deadline - performance.now())
+  let timer
+  const late = new Promise((resolve) => { timer = setTimeout(() => resolve(fallback), ms) })
+  return Promise.race([Promise.resolve(promise).catch(() => fallback), late]).finally(() => clearTimeout(timer))
+}
+
+export const NFR1_LIMIT_MS = 60000
+
+export async function generatePlaylist(answers, { personal = [], scoreLyrics = null, expand = null, taste = null, budgetMs = 35000, totalBudgetMs = 40000, verify = null, verifyDeadlineMs = 56000, startedAt = null, rand = null, recent = [], recentArtists = [], nudges = null, onStage = () => {} } = {}) {
+  const t0 = startedAt ?? performance.now()
   let lyrics = { asked: 0, scored: 0, offline: false }
   const vary = { rand, recent: new Set(recent), recentArtists: new Set(recentArtists), nudges }
   let first = await buildPlaylist(answers, personal, taste, vary)
@@ -202,7 +274,7 @@ export async function generatePlaylist(answers, { personal = [], scoreLyrics = n
   // there is nothing left to search, or the time budget (NFR-1) runs out.
   let rounds = 0
   while (!first.covered && expand && performance.now() - t0 < budgetMs) {
-    const added = await expand()
+    const added = await withDeadline(expand(), t0 + budgetMs, null)
     if (added == null) break
     rounds++
     if (!added.length) continue
@@ -236,7 +308,7 @@ export async function generatePlaylist(answers, { personal = [], scoreLyrics = n
       songs.forEach((s) => asked.add(s.spotify_id))
       const timeoutMs = Math.max(1000, t0 + totalBudgetMs - performance.now())
       const batches = Array.from({ length: Math.ceil(songs.length / LYRIC_BATCH) }, (_, i) => songs.slice(i * LYRIC_BATCH, (i + 1) * LYRIC_BATCH))
-      const results = await Promise.all(batches.map((batch) => scoreLyrics(batch, { timeoutMs }).catch(() => ({}))))
+      const results = await Promise.all(batches.map((batch) => withDeadline(scoreLyrics(batch, { timeoutMs }), t0 + totalBudgetMs, {})))
       const scores = Object.assign({}, ...results)
       lyrics.asked += songs.length
       lyrics.scored += Object.values(scores).filter((x) => x.status === 'scored').length
@@ -263,10 +335,55 @@ export async function generatePlaylist(answers, { personal = [], scoreLyrics = n
     lyrics.unchecked = mine.filter((s) => !s.lyricsChecked).length
     lyrics.unread = mine.filter((s) => s.lyricsChecked && s.lyricStatus && !['scored', 'instrumental'].includes(s.lyricStatus)).length
   }
+
+  // FR-3 playlist check: one Claude call reads the finished playlist. Songs
+  // that clearly don't fit their stage (or touch on self-harm) are excluded
+  // and the planner re-runs, so ordering and length rules still hold; songs
+  // Claude approved are kept where they can be. The replacements get one more
+  // check. Claude offline or out of time: the playlist is shown unchecked.
+  let check = null
+  const verdicts = new Map()
+  if (verify && first.playlist.length) {
+    onStage('checking')
+    check = { rounds: 0, checked: 0, replaced: 0, unchecked: 0, offline: false }
+    const route = ROUTES[answers.goal]
+    const goalText = { name: answers.goal, start: moodWords(answers.mood), end: route.endLabel }
+    const exclude = new Set()
+    const keep = new Set()
+    for (let round = 0; round < VERIFY_ROUNDS; round++) {
+      const fresh = first.playlist.filter((t) => t.spotify_id && !verdicts.has(t.spotify_id))
+      const timeoutMs = t0 + verifyDeadlineMs - performance.now()
+      if (!fresh.length || timeoutMs < VERIFY_MIN_MS) break
+      const got = await withDeadline(verify(goalText, first.playlist, { timeoutMs }), t0 + verifyDeadlineMs, {})
+      check.rounds++
+      if (!got || !Object.keys(got).length) {
+        check.offline = round === 0
+        break
+      }
+      // First verdict wins: a song approved once isn't re-judged next round.
+      for (const [id, v] of Object.entries(got)) if (!verdicts.has(id)) verdicts.set(id, v)
+      const misfits = fresh.filter((t) => verdicts.get(t.spotify_id)?.fits === false)
+      fresh.filter((t) => verdicts.get(t.spotify_id)?.fits).forEach((t) => keep.add(idOf(t)))
+      if (!misfits.length) break
+      misfits.forEach((t) => exclude.add(idOf(t)))
+      check.replaced += misfits.length
+      first = swapMisfits(first, new Set(misfits.map(idOf)), exclude, answers.length)
+        || await buildPlaylist(answers, personal, taste, { ...strict, exclude, keep })
+    }
+    check.checked = first.playlist.filter((t) => verdicts.has(t.spotify_id)).length
+    check.unchecked = first.playlist.length - check.checked
+  }
+
   onStage('ordering')
-  const { playlist, start, goal, catalog } = first
+  const { start, goal, catalog } = first
+  // Claude's mood tags and theme go on the songs it checked (shown above the explanation).
+  const playlist = first.playlist.map((t) => {
+    const v = verdicts.get(t.spotify_id)
+    if (!v) return t
+    return { ...t, mood_tags: v.mood_tags?.length ? v.mood_tags : t.mood_tags, lyric_theme: v.lyric_theme || t.lyric_theme || null, flags: mergeFlags(t.flags, v.flags), checked: true }
+  })
   return {
-    playlist, start, goal, elapsedMs: performance.now() - t0,
+    playlist, start, goal, elapsedMs: performance.now() - t0, check,
     catalogSource: catalog.source, catalogSize: catalog.songs.length, learnedModel: catalog.meta?.learned_model || null,
     personalSize: personal.length, fromYou: playlist.filter((t) => t.source).length, lyrics,
     search: { rounds, covered: first.covered, filled: playlist.filter((t) => t.gapFill).length },
@@ -275,7 +392,7 @@ export async function generatePlaylist(answers, { personal = [], scoreLyrics = n
 }
 
 /**
- * Fold live lyric scores (classifier and Claude) into personal songs, re-run the
+ * Fold live lyric scores (classifier; Claude's on older cached songs) into personal songs, re-run the
  * mood model on them, and drop self-harm themes. model = catalog meta.mood_model;
  * without it the lyric fields are kept but the mood is left as it was.
  * fallback = meta.mood_model_no_llm, used for songs Claude didn't score.
@@ -305,7 +422,9 @@ export function withLyrics(personal, scores, model, fallback = null) {
   })
 }
 
-async function buildPlaylist(answers, personal, taste, { rand = null, recent = new Set(), recentArtists = new Set(), requireLyrics = false, nudges = null } = {}) {
+// exclude = ids (spotify_id, else song_id) the playlist check rejected: never used.
+// keep = ids it approved: preferred, so a rebuild keeps them where they fit.
+async function buildPlaylist(answers, personal, taste, { rand = null, recent = new Set(), recentArtists = new Set(), requireLyrics = false, nudges = null, exclude = null, keep = null } = {}) {
   const route = ROUTES[answers.goal]
   const start = answers.mood // iso principle: start where the user actually is
   const goal = route.end
@@ -315,7 +434,8 @@ async function buildPlaylist(answers, personal, taste, { rand = null, recent = n
 
   const catalog = await loadCatalog()
   // English-language songs only (spec section 5), catalog and the user's own.
-  const songs = catalog.songs.filter((s) => !nonEnglish(s)).map((s) => nudged(s, nudges))
+  const allowed = (s) => !exclude?.has(idOf(s))
+  const songs = catalog.songs.filter((s) => !nonEnglish(s) && allowed(s)).map((s) => nudged(s, nudges))
 
   // BPM is a hard filter (spec section 5).
   let pool = songs.filter((s) => route.maxBpm == null || s.bpm <= route.maxBpm)
@@ -357,7 +477,7 @@ async function buildPlaylist(answers, personal, taste, { rand = null, recent = n
 
   // The user's own songs lead (FR-3: familiar music, their genres); the
   // catalog fills in. Same BPM hard filter and lyrics/instrumental choice.
-  const bpmOk = personal.map((s) => nudged(withMood(s), nudges)).filter((s) => !nonEnglish(s) && (route.maxBpm == null || s.bpm <= route.maxBpm))
+  const bpmOk = personal.map((s) => nudged(withMood(s), nudges)).filter((s) => !nonEnglish(s) && allowed(s) && (route.maxBpm == null || s.bpm <= route.maxBpm))
   const mine = bpmOk
   const mineTextured = tex.lyrics === 'instrumental' || tex.lyrics === 'lyrics'
     ? mine.filter((s) => s.instrumental === (tex.lyrics === 'instrumental'))
@@ -382,7 +502,8 @@ async function buildPlaylist(answers, personal, taste, { rand = null, recent = n
     ? blendPool(classifiedTiers, [], start, goal, length, LENGTH_TOLERANCE_MIN, taste).covered
     : covered)
 
-  const candidates = corridor(dedupeSongs(pool), path, length).map((s) => ({ ...s, calm_score: calmScore(s) }))
+  const unique = dedupeSongs(pool)
+  const candidates = corridor(unique, path, length).map((s) => ({ ...s, calm_score: calmScore(s) }))
   // FR-3 scoring: within each slice of the path, prefer the song whose calm
   // score suits the direction of travel (calmer when the goal is lower energy
   // than now, livelier when it is higher) and that matches the user's genres.
@@ -390,7 +511,8 @@ async function buildPlaylist(answers, personal, taste, { rand = null, recent = n
   // Variety: songs from the user's last few sessions lose RECENT_PENALTY, more
   // than the pick margin, so they only come back when nothing else fits.
   // The 0.3 taste term is the genre-match term, now also earned by a chosen artist.
-  const quality = (s) => direction * s.calm_score + 0.3 * tasteMatch(s, answers) - (recent.has(s.song_id) ? RECENT_PENALTY : 0)
+  const quality = (s) => direction * s.calm_score + 0.3 * tasteMatch(s, answers) - (recent.has(s.song_id) ? RECENT_PENALTY : 0) + (keep?.has(idOf(s)) ? KEEP_BONUS : 0)
   const playlist = orderPlaylist(candidates, start, goal, length, { quality, rand, artistOf: leadArtist, recentArtists, via: route.via })
-  return { playlist, candidates, start, goal, path, catalog, covered, ownCovered }
+  // swapPool: every song that passed the filters, for the playlist check's in-place swaps.
+  return { playlist, candidates, swapPool: unique, start, goal, path, catalog, covered, ownCovered }
 }

@@ -234,6 +234,22 @@ export async function savePlaylist(name, description, trackIds) {
   return playlist
 }
 
+/** FR-5 / FT-3: save these tracks as a playlist, all of them in this order, or
+ * nothing. If any track can't be found on Spotify, no playlist is created (a
+ * shorter playlist would not be the one the user was shown); the error names
+ * the tracks. Returns the created playlist. */
+export async function saveTracksAsPlaylist(name, description, tracks) {
+  if (!tracks.length) throw new Error('The playlist is empty')
+  const ids = await Promise.all(tracks.map((t) => t.spotify_id || resolveTrack(t).catch(() => null)))
+  const missing = tracks.filter((_, i) => !ids[i]).map((t) => t.title)
+  if (missing.length) {
+    const err = new Error(`${missing.length} of ${tracks.length} tracks could not be found on Spotify (${missing.join(', ')}), so nothing was saved`)
+    err.missing = missing
+    throw err
+  }
+  return savePlaylist(name, description, ids)
+}
+
 // ---------- Listening history (FR-3: songs the user knows, scored live) ----------
 
 const RECCOBEATS = 'https://api.reccobeats.com/v1/audio-features'
@@ -559,8 +575,4 @@ export function tasteExplorer(scoreMood, chosenGenres = [], { artists: chosenArt
 
   explorer = state
   return state
-}
-
-export function clearListeningPool() {
-  explorer = null
 }

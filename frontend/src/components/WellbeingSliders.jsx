@@ -1,7 +1,6 @@
-// FR-2 / FR-6: wellbeing items, scored 1-10 (1 = No, 10 = Yes). Most are
+// FR-2: wellbeing items, scored 1-10 (1 = No, 10 = Yes). Most are
 // sliders; items with kind 'yesno' are a plain Yes / No choice (No = 1,
 // Yes = 10) that starts unanswered (null).
-// Shared by the questionnaire (question 2) and the shelved pilot debrief.
 import { WELLBEING_ITEMS, WELLBEING_SCALE } from '../config.js'
 
 const { min, max, initial, minLabel, maxLabel } = WELLBEING_SCALE

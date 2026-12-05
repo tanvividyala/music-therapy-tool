@@ -1,0 +1,9 @@
+# What the test suite needs (CI installs only this; requirements.txt adds the
+# data pipeline's heavy packages: torch, transformers, jupyter, ...).
+# Same pins as requirements.txt.
+pytest==7.4.4
+numpy==2.4.6
+scikit-learn==1.7.2
+pydantic==2.12.5
+requests==2.32.3
+python-dotenv==1.2.2

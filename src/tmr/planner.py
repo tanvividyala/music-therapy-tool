@@ -3,6 +3,14 @@
 import math
 
 from tmr import config
+from tmr.scoring import song_score
+from tmr.validate import DURATION_RANGE, UNIT, DataError, check_records
+
+CANDIDATE_RULES = {
+    "valence": ("num", True, UNIT),
+    "arousal": ("num", True, UNIT),
+    "duration_min": ("num", True, DURATION_RANGE),
+}
 
 
 def _distance(song, point):
@@ -38,13 +46,17 @@ def _explain(song, stage, start, goal):
     return f"Settle stage: this song {where}, helping you settle there."
 
 
-def order_playlist(candidates, start, goal, length):
+def order_playlist(candidates, start, goal, length, genres=None):
     """Pick and order songs so the playlist moves from start toward goal.
 
     candidates: list of dicts with "valence", "arousal" (-1..+1) and
                 "duration_min" (minutes). Extra keys are kept.
     start, goal: (valence, arousal) points.
     length: session length in minutes.
+    genres: the user's picked genres. When given (even empty), each song between
+            the first and last is chosen from its neighbourhood in the iso order
+            by song_score: lyric calmness, BPM and genre match (FR-3). Candidates
+            then also need "bpm". When None, songs are evenly spaced.
 
     Returns a NEW list of song dicts in playlist order, each with an added
     "explanation". The candidates list and its dicts are not modified.
@@ -60,9 +72,12 @@ def order_playlist(candidates, start, goal, length):
     If the pool is too short to fill the session, it
     returns as many songs as it has.
     """
-    ordered = sorted(candidates, key=lambda s: _distance(s, goal), reverse=True)
-    if not ordered:
+    if not (isinstance(length, (int, float)) and length > 0):
+        raise DataError("order_playlist", [f"length must be a positive number of minutes, got {length!r}"])
+    if not candidates:
         return []
+    check_records(candidates, CANDIDATE_RULES, "order_playlist candidates")
+    ordered = sorted(candidates, key=lambda s: _distance(s, goal), reverse=True)
     tol = config.LENGTH_TOLERANCE_MIN
 
     # UT-3: the opener is the song nearest the start anywhere in the pool (not
@@ -84,6 +99,19 @@ def order_playlist(candidates, start, goal, length):
         chosen = [0]
     else:
         chosen = sorted({round(i * (n - 1) / (k - 1)) for i in range(k)})
+
+    # FR-3: within half a step of each evenly spaced pick, take the best-scoring
+    # song. Picks stay in increasing order, so the distance to the goal still
+    # never rises, and the first and last songs don't move.
+    if genres is not None and len(chosen) > 2:
+        w = max(1, (n - 1) // (2 * (len(chosen) - 1)))
+        refined = [chosen[0]]
+        for slot in range(1, len(chosen) - 1):
+            t = chosen[slot]
+            lo = max(refined[-1] + 1, t - w)
+            hi = min(t + w, n - 1 - (len(chosen) - 1 - slot))
+            refined.append(max(range(lo, hi + 1), key=lambda j: (song_score(pool[j], start, goal, genres), -abs(j - t))))
+        chosen = refined + [chosen[-1]]
 
     def total(indices):
         return sum(pool[i]["duration_min"] for i in indices)

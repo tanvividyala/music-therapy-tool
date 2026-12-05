@@ -472,3 +472,83 @@ describe('FR-3 new artists survive lyrics-first', () => {
     expect(sent.every(isNew)).toBe(true)
   })
 })
+
+describe('FR-3 playlist check: one Claude call reads the finished playlist', () => {
+  // Check stub: rejects the ids in `reject`, approves the rest, tags every song.
+  const checker = (reject = new Set()) => {
+    const calls = []
+    const verify = async (goal, playlist) => {
+      calls.push({ goal, ids: playlist.map((t) => t.spotify_id) })
+      return Object.fromEntries(playlist.map((t) => [t.spotify_id, { fits: !reject.has(t.spotify_id), mood_tags: ['calm'], lyric_theme: 'a theme', flags: '' }]))
+    }
+    return { calls, verify }
+  }
+  const minutes = (p) => p.reduce((s, t) => s + t.duration_min, 0)
+
+  it('swaps out a misfit, keeps the approved songs, and checks only once more', async () => {
+    const plain = await generatePlaylist(calm(''), { personal: history() })
+    const bad = plain.playlist[Math.floor(plain.playlist.length / 2)].spotify_id
+    const c = checker(new Set([bad]))
+    const res = await generatePlaylist(calm(''), { personal: history(), verify: c.verify })
+    expect(c.calls.length).toBe(2)
+    expect(c.calls[0].goal).toMatchObject({ name: 'Calm', end: ROUTES.Calm.endLabel })
+    expect(res.playlist.some((t) => t.spotify_id === bad)).toBe(false)
+    expect(res.check).toMatchObject({ rounds: 2, replaced: 1, unchecked: 0, offline: false })
+    // Only the misfit's slot changed: every other approved song stayed.
+    const kept = plain.playlist.filter((t) => t.spotify_id !== bad).map((t) => t.spotify_id)
+    for (const id of kept) expect(res.playlist.map((t) => t.spotify_id)).toContain(id)
+    // Still an iso playlist of the right length (FR-3, NFR-5), with Claude's tags.
+    expect(minutes(res.playlist)).toBeGreaterThanOrEqual(27)
+    expect(minutes(res.playlist)).toBeLessThanOrEqual(33)
+    expect(distance(res.playlist[0], res.start)).toBeLessThan(distance(res.playlist.at(-1), res.start))
+    for (const t of res.playlist) {
+      expect(t.mood_tags).toEqual(['calm'])
+      expect(t.explanation).toBeTruthy()
+    }
+  })
+
+  it('makes at most two calls even if Claude keeps rejecting, and counts what went unchecked', async () => {
+    const calls = []
+    const verify = async (goal, playlist) => {
+      calls.push(playlist.length)
+      return Object.fromEntries(playlist.map((t) => [t.spotify_id, { fits: false, mood_tags: [], flags: '' }]))
+    }
+    const res = await generatePlaylist(calm(''), { personal: history(), verify })
+    expect(calls.length).toBe(2)
+    expect(res.playlist.length).toBeGreaterThan(0)
+    expect(res.check.unchecked).toBe(res.playlist.length)
+  })
+
+  it('shows the playlist unchanged when Claude is offline or time is up', async () => {
+    const plain = await generatePlaylist(calm(''), { personal: history() })
+    const offline = await generatePlaylist(calm(''), { personal: history(), verify: async () => ({}) })
+    expect(offline.playlist.map((t) => t.spotify_id)).toEqual(plain.playlist.map((t) => t.spotify_id))
+    expect(offline.check).toMatchObject({ rounds: 1, offline: true, checked: 0 })
+
+    const c = checker()
+    const late = await generatePlaylist(calm(''), { personal: history(), verify: c.verify, verifyDeadlineMs: 0 })
+    expect(c.calls.length).toBe(0)
+    expect(late.check.rounds).toBe(0)
+    expect(plain.check).toBeNull()
+  })
+
+  it('re-plans the whole playlist when the opening song is the misfit', async () => {
+    const plain = await generatePlaylist(calm(''), { personal: history() })
+    const opener = plain.playlist[0].spotify_id
+    const res = await generatePlaylist(calm(''), { personal: history(), verify: checker(new Set([opener])).verify })
+    expect(res.playlist.some((t) => t.spotify_id === opener)).toBe(false)
+    expect(minutes(res.playlist)).toBeGreaterThanOrEqual(27)
+    expect(minutes(res.playlist)).toBeLessThanOrEqual(33)
+    // The new opener is the closest remaining song to the start (UT-3 still holds).
+    const others = history().filter((s) => s.spotify_id !== opener)
+    const best = Math.min(...others.map((s) => distance(s, res.start)))
+    expect(distance(res.playlist[0], res.start)).toBeLessThanOrEqual(best + 0.2)
+  })
+
+  it('one approving call is enough when everything fits', async () => {
+    const c = checker()
+    const res = await generatePlaylist(calm(''), { personal: history(), verify: c.verify })
+    expect(c.calls.length).toBe(1)
+    expect(res.check).toMatchObject({ rounds: 1, replaced: 0, checked: res.playlist.length })
+  })
+})

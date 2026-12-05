@@ -31,3 +31,19 @@ def test_ut1_does_not_change_its_input():
     before = {"stress": 10, "wellbeing": [1, 2]}
     is_distress(answers)
     assert answers == before
+
+
+def test_ut1_bad_input_raises_instead_of_reading_as_no_distress():
+    # A missing or out-of-range answer must never silently skip the crisis screen.
+    import pytest
+    from tmr.validate import DataError
+    for bad in ({"stress": 11, "wellbeing": [1, 1]}, {"stress": None, "wellbeing": [1, 1]},
+                {"wellbeing": [10, 10]}, {"stress": 5, "wellbeing": [5, "10"]}):
+        with pytest.raises(DataError):
+            is_distress(bad)
+
+
+def test_ut1_stress_only_and_extreme_values():
+    assert is_distress({"stress": 8}) is False         # wellbeing optional
+    assert is_distress({"stress": 10, "wellbeing": [10, 10]}) is True
+    assert is_distress({"stress": 1, "wellbeing": [1, 1]}) is False

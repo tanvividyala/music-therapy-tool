@@ -2,14 +2,11 @@
 //   login (FR-1) -> disclaimer (NFR-3, first time only) -> questionnaire (FR-2)
 //   -> [crisis (FR-2), if distress] -> playlist (FR-3, FR-5) -> session (FR-4)
 // History (top bar): past sessions, each reopened in the playlist screen.
-// SHELVED: the FR-6 mood pilot (consent, ordered vs shuffled, debrief, pilot
-// results) is unhooked from the app until it is finished. Its code is kept:
-// screens/Pilot.jsx, storage.nextCondition, planner.shuffled, `blinded` props.
 import { useCallback, useEffect, useState } from 'react'
-import { generatePlaylist } from './logic/api.js'
+import { generatePlaylist, withDeadline } from './logic/api.js'
 import { isDistress } from './logic/questionnaire.js'
 import { estimateMood } from './logic/mood.js'
-import { fetchLyricScores } from './logic/lyrics.js'
+import { fetchLyricScores, verifyPlaylist } from './logic/lyrics.js'
 import { loadCatalog } from './logic/catalog.js'
 import { leadArtist } from './logic/scoring.js'
 import { resultFromSession, snapshot } from './logic/history.js'
@@ -78,7 +75,6 @@ export default function App() {
     const base = {
       session_id: crypto.randomUUID(),
       created_at: new Date().toISOString(),
-      consent: false, // SHELVED: FR-6 pilot consent
       pre_valence: answers.mood[0],
       pre_arousal: answers.mood[1],
       pre_stress: answers.stress,
@@ -101,7 +97,7 @@ export default function App() {
 
   // FR-2: user saw crisis resources and chose to return; record that, no items.
   function leaveCrisis() {
-    if (pending) store.saveSession(user.id, { ...pending.base, crisis_shown: true, condition: null, items: [] })
+    if (pending) store.saveSession(user.id, { ...pending.base, crisis_shown: true, items: [] })
     setPending(null)
     setScreen('questionnaire')
   }
@@ -114,17 +110,19 @@ export default function App() {
   }
 
   async function buildPlaylist(answers, base, crisisShown) {
+    const startedAt = performance.now() // NFR-1: the 60 s count from here
     setBusy(true)
     const progress = (stage) => setLoading({ stage, from: answers.mood, to: ROUTES[answers.goal]?.end, goalName: answers.goal })
     progress('gathering')
     try {
-      const condition = 'ordered' // SHELVED: FR-6 pilot's shuffled condition (store.nextCondition)
       // FR-3: the user's own listening leads when they are signed in to Spotify,
       // searched in rounds until it covers the mood path, and scored with the
       // same learned mood model as the catalog (its coefficients ship in catalog.json).
       const moodModel = user.spotify ? (await loadCatalog()).meta?.mood_model : null
+      // NFR-1: the first listening search gets at most 20 s; without it the
+      // playlist comes from the catalog.
       const taste = moodModel
-        ? await spotify.tasteExplorer((f) => estimateMood(f, moodModel), answers.genres, { artists: answers.artists, similar: answers.similar }).start().catch(() => null)
+        ? await withDeadline(spotify.tasteExplorer((f) => estimateMood(f, moodModel), answers.genres, { artists: answers.artists, similar: answers.similar }).start(), startedAt + 20000, null)
         : null
       // Variety: random picks among near-equal songs, and songs from the last
       // three sessions are held back unless nothing else fits.
@@ -141,13 +139,15 @@ export default function App() {
         expand: taste ? () => taste.more().catch(() => null) : null,
         taste: taste?.taste,
         scoreLyrics: fetchLyricScores,
+        verify: verifyPlaylist,
         nudges: store.getNudges(user.id),
         onStage: progress,
+        startedAt,
       })
       const s = {
         ...base,
         crisis_shown: crisisShown,
-        condition,
+        elapsed_ms: Math.round(res.elapsedMs), // NFR-1 evidence: kept on this device, not sent to pilot.db
         // track: display details so History can show this run again (no lyric text).
         items: res.playlist.map((t, position) => ({ position, song_id: t.song_id, explanation: t.explanation, track: snapshot(t) })),
       }
@@ -188,21 +188,15 @@ export default function App() {
     if (user.spotify && r.playlist.some((t) => !t.image)) resolveTracks(r.playlist, saved.session_id)
   }
 
+  // FR-5: same tracks, same order, or nothing (spotify.saveTracksAsPlaylist).
   async function save() {
-    const tracks = result.playlist
-    const ids = await Promise.all(tracks.map((t) => t.spotify_id || spotify.resolveTrack(t).catch(() => null)))
-    const found = ids.filter(Boolean)
-    if (found.length === 0) throw new Error('None of the tracks were found on Spotify')
     const date = new Date().toLocaleDateString()
-    const pl = await spotify.savePlaylist(
+    const pl = await spotify.saveTracksAsPlaylist(
       `Muiso: ${result.goalName} (${date})`,
       `Made by Muiso. Moves from how you felt toward ${result.goalName.toLowerCase()}.`,
-      found,
+      result.playlist,
     )
-    return {
-      url: pl.external_urls?.spotify,
-      missing: tracks.filter((_, i) => !ids[i]).map((t) => t.title),
-    }
+    return { url: pl.external_urls?.spotify }
   }
 
   return (

@@ -1,7 +1,9 @@
-// NFR-2: questionnaire answers and mood ratings are stored only in this
-// browser, keyed to the signed-in user's account, and never sent to Spotify or
-// any third party. Will move to pilot.db (sessions, playlist_items) once the
-// backend exists; the record shapes below follow that schema.
+// NFR-2: questionnaire answers and mood ratings are stored in this browser,
+// keyed to the signed-in user's account, and never sent to Spotify or any third
+// party. Sessions are also copied to pilot.db (sessions, playlist_items) through
+// Muiso's own Python service when it is running (logic/pilot.js), under a random
+// session_id only; deleting here deletes there too.
+import { deletePilotSession, savePilotSession } from './logic/pilot.js'
 
 const key = (userId, name) => `muiso.user.${userId}.${name}`
 
@@ -20,33 +22,24 @@ function write(userId, name, value) {
 export const hasAcknowledged = (u) => read(u, 'disclaimerAck', false)
 export const acknowledge = (u) => write(u, 'disclaimerAck', true)
 
-// sessions table: { session_id, consent, crisis_shown, pre_valence, pre_arousal,
-//   pre_stress, goal, condition, post_valence, post_arousal, post_stress,
-//   debrief_skipped, created_at, items: [{ position, song_id, explanation }] }
+// sessions table: { session_id, crisis_shown, pre_valence, pre_arousal,
+//   pre_stress, goal, post_valence, post_arousal, post_stress,
+//   created_at, items: [{ position, song_id, explanation }] }
 export const getSessions = (u) => read(u, 'sessions', [])
 
 export function saveSession(u, session) {
   const all = getSessions(u).filter((s) => s.session_id !== session.session_id)
   write(u, 'sessions', [...all, session])
+  savePilotSession(session) // FT-1: also into pilot.db (best effort)
 }
 
 export function deleteSession(u, sessionId) {
   write(u, 'sessions', getSessions(u).filter((s) => s.session_id !== sessionId))
+  deletePilotSession(sessionId)
 }
 
 export function updateSession(u, sessionId, patch) {
   write(u, 'sessions', getSessions(u).map((s) => (s.session_id === sessionId ? { ...s, ...patch } : s)))
-}
-
-/** SHELVED (FR-6, unused by the app for now): blinded, random condition order. First pilot session gets a random
- * condition; the second gets the other one. The user is never told which. */
-export function nextCondition(u) {
-  const done = getSessions(u).filter((s) => s.consent && s.condition && !s.crisis_shown)
-  if (done.length === 0) return Math.random() < 0.5 ? 'ordered' : 'shuffled'
-  const used = new Set(done.map((s) => s.condition))
-  if (!used.has('ordered')) return 'ordered'
-  if (!used.has('shuffled')) return 'shuffled'
-  return 'ordered' // pilot complete; later sessions are normal ordered sessions
 }
 
 // Mood feedback: per song, how far to move its estimated [valence, arousal]
@@ -67,5 +60,6 @@ export function nudgeSong(u, songId, axis, dir) {
 }
 
 export function clearUserData(u) {
+  getSessions(u).forEach((s) => deletePilotSession(s.session_id))
   Object.keys(localStorage).filter((k) => k.startsWith(`muiso.user.${u}.`)).forEach((k) => localStorage.removeItem(k))
 }

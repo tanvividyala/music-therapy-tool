@@ -10,6 +10,7 @@ const STAGES = {
   gathering: 'Tuning in to your music',
   // The slowest step, so it cycles through a few phrases while it runs.
   lyrics: ['Reading lyrics, gently', 'Listening for the softer words', 'Weighing each song\'s mood'],
+  checking: 'Making sure each song fits',
   ordering: 'Charting your path',
 }
 

@@ -32,7 +32,7 @@ export function listeningNote(stats) {
 }
 
 // onBack: set when the playlist was reopened from History (result.savedAt).
-export default function Playlist({ result, goalName, blinded, loggedIn, onSave, onStart, onRestart, onBack = null, onExplain = null }) {
+export default function Playlist({ result, goalName, loggedIn, onSave, onStart, onRestart, onBack = null, onExplain = null }) {
   const { playlist, start, goal, elapsedMs } = result
   const [saveState, setSaveState] = useState({ status: 'idle' })
   const total = playlist.reduce((s, t) => s + t.duration_min, 0)
@@ -79,26 +79,23 @@ export default function Playlist({ result, goalName, blinded, loggedIn, onSave, 
             <p>
               Saved to your Spotify library as a private playlist.{' '}
               <a href={saveState.url} target="_blank" rel="noreferrer">Open in Spotify</a>
-              {saveState.missing?.length > 0 && <> ({saveState.missing.length} track(s) not found on Spotify: {saveState.missing.join(', ')})</>}
             </p>
           )}
           {saveState.status === 'error' && <p className="error">Could not save: {saveState.message}</p>}
         </div>
       </div>
 
-      {!blinded && (
-        <div className="playlist-path">
-          <MoodRibbon playlist={playlist} />
-          <MoodGrid
-            path={playlist.map((t) => [t.valence, t.arousal])}
-            pathLabels={playlist.map((t, n) => ({ n: n + 1, title: t.title, artist: t.artist, stage: t.stage }))}
-            markers={[
-              { label: 'you now', point: start, color: 'var(--color-start)' },
-              { label: 'goal', point: goal, color: 'var(--color-goal)' },
-            ]}
-          />
-        </div>
-      )}
+      <div className="playlist-path">
+        <MoodRibbon playlist={playlist} />
+        <MoodGrid
+          path={playlist.map((t) => [t.valence, t.arousal])}
+          pathLabels={playlist.map((t, n) => ({ n: n + 1, title: t.title, artist: t.artist, stage: t.stage }))}
+          markers={[
+            { label: 'you now', point: start, color: 'var(--color-start)' },
+            { label: 'goal', point: goal, color: 'var(--color-goal)' },
+          ]}
+        />
+      </div>
 
       <ol className="tracks">
         {playlist.map((t, n) => (
@@ -111,7 +108,7 @@ export default function Playlist({ result, goalName, blinded, loggedIn, onSave, 
               )}
               <span
                 className="track-no num"
-                style={blinded ? undefined : { background: moodColor([t.valence, t.arousal]) }}
+                style={{ background: moodColor([t.valence, t.arousal]) }}
                 aria-hidden="true"
               >
                 {n + 1}
@@ -123,7 +120,7 @@ export default function Playlist({ result, goalName, blinded, loggedIn, onSave, 
               </p>
               <MoodTags tags={t.mood_tags} />
               <p className="track-why">
-                {!blinded && <span className={`stage-tag stage-${t.stage}`}>{t.stage}</span>} {t.explanation}
+                <span className={`stage-tag stage-${t.stage}`}>{t.stage}</span> {t.explanation}
               </p>
             </div>
             <p className="track-meta muted num">

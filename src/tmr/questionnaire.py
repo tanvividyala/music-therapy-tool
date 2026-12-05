@@ -1,6 +1,7 @@
 """Questionnaire logic. Covers FR-2 (mood questionnaire with crisis safeguard)."""
 
 from tmr import config
+from tmr.validate import validate_answers
 
 
 def is_distress(answers):
@@ -17,7 +18,10 @@ def is_distress(answers):
 
     This function only decides yes or no. It does not write to a database
     and does not start building a playlist (see UT-1 postconditions).
+    Missing or out-of-range answers raise DataError rather than counting as
+    "no distress".
     """
+    validate_answers(answers)
     scores = [answers["stress"], *answers.get("wellbeing", [])]
     return sum(scores) >= config.DISTRESS_SUM_THRESHOLD or any(
         s >= config.DISTRESS_ITEM_THRESHOLD for s in scores

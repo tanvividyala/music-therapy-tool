@@ -152,7 +152,28 @@ def looks_english(text, detect=None, min_share=0.25):
         return False
 
 
-def score_song(genius, classify, title, artist, is_english=lambda text: True, llm=None):
+def find_lyrics(genius, title, artist, is_english=lambda text: True):
+    """(status, text): the song's cleaned English lyric, or (status, None).
+    status: not_found | rejected_match | instrumental | non_english | scored.
+    The text is for the caller to use in memory only; never store it."""
+    best = best_hit(genius, title, artist)
+    if best is None:
+        return "not_found", None
+    score, res = best
+    if score < MATCH_THRESHOLD:
+        return "rejected_match", None
+    if res.get("instrumental"):
+        return "instrumental", None
+    raw = genius.lyrics(song_url=res["url"], remove_section_headers=True)
+    text = clean_lyrics(raw) if raw else ""
+    if len(text.split()) < MIN_LYRIC_WORDS:
+        return "instrumental", None
+    if not is_english(text):
+        return "non_english", None
+    return "scored", text
+
+
+def score_song(genius, classify, title, artist, is_english=lambda text: True, llm=None, keep_text=None):
     """Score one song. Returns a dict with NO lyric text:
         status: not_found | rejected_match | instrumental | non_english | scored
         when scored: lyric_valence, lyric_arousal, emotions ({emotion: prob}), flags (str),
@@ -162,22 +183,14 @@ def score_song(genius, classify, title, artist, is_english=lambda text: True, ll
         classifier's scores are kept and the caller may retry Claude later.
     classify(list_of_chunks) -> list of {emotion: probability}, one per chunk.
     llm(text) -> dict from tmr.llm_lyrics.score_lyrics_llm, or None.
+    keep_text(text): optional; receives the cleaned lyric so the live service can
+    hold it in memory for the playlist check (tmr.llm_verify). Never stored.
     """
-    best = best_hit(genius, title, artist)
-    if best is None:
-        return {"status": "not_found"}
-    score, res = best
-    if score < MATCH_THRESHOLD:
-        return {"status": "rejected_match"}
-    if res.get("instrumental"):
-        return {"status": "instrumental"}
-
-    raw = genius.lyrics(song_url=res["url"], remove_section_headers=True)
-    text = clean_lyrics(raw) if raw else ""
-    if len(text.split()) < MIN_LYRIC_WORDS:
-        return {"status": "instrumental"}
-    if not is_english(text):
-        return {"status": "non_english"}
+    status, text = find_lyrics(genius, title, artist, is_english)
+    if text is None:
+        return {"status": status}
+    if keep_text is not None:
+        keep_text(text)
 
     per_chunk = classify(chunks(text))
     probs = {e: sum(p.get(e, 0.0) for p in per_chunk) / len(per_chunk) for e in EMOTIONS}

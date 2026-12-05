@@ -14,12 +14,6 @@ export function isDistress(answers) {
   return sum >= DISTRESS_SUM_THRESHOLD || scores.some((s) => s >= DISTRESS_ITEM_THRESHOLD)
 }
 
-export function routePoints(goal) {
-  const route = ROUTES[goal]
-  if (!route) throw new Error(`No route defined for goal "${goal}"`)
-  return [route.start, route.end]
-}
-
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1])
 
 /** Spec section 2: after step 3, recommend the goal whose typical start mood is

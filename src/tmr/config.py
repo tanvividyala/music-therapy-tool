@@ -13,9 +13,7 @@ Valence = how pleasant, arousal = how energetic.
 DISTRESS_SUM_THRESHOLD = 21
 DISTRESS_ITEM_THRESHOLD = 9
 
-# Session lengths offered by the questionnaire (minutes) and the allowed
-# error from NFR-5.
-SESSION_LENGTHS = (30, 45, 60)
+# Allowed playlist length error in minutes (NFR-5).
 LENGTH_TOLERANCE_MIN = 3
 
 # Routes table from the Questionnaire section of the spec.
@@ -58,4 +56,3 @@ GOAL_END_BPM = {
     "Uplift": (100, 140),
     "Release": (60, 110),
 }
-FOCUS_PREFER_INSTRUMENTAL = True

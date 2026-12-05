@@ -300,13 +300,3 @@ export function orderPlaylist(candidates, start, goal, length, { quality = null,
     return { ...song, stage: s, explanation: explain(song, s, start, goal) }
   })
 }
-
-/** SHELVED (FR-6): pilot "shuffled" condition: same tracks, random order. Unused by the app for now. */
-export function shuffled(playlist, rand = Math.random) {
-  const out = [...playlist]
-  for (let i = out.length - 1; i > 0; i--) {
-    const j = Math.floor(rand() * (i + 1))
-    ;[out[i], out[j]] = [out[j], out[i]]
-  }
-  return out.map((song, idx) => ({ ...song, stage: stage(idx, out.length) }))
-}

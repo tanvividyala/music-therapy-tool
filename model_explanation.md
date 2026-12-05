@@ -90,7 +90,22 @@ Design choices:
 - **Scores are cached** in `data/raw/llm_lyric_scores.json`, keyed by model and prompt version, so re-running the notebook costs nothing. Scoring the full catalog with Haiku costs about 25 cents. Set `MUISO_LLM_MODEL` to use a different model. Without `ANTHROPIC_API_KEY` the step is skipped and the model runs on the classifier alone.
 - **If Claude declines** a lyric (some are violent or explicit), the API retries on a fallback model. If that fails too, the song keeps only the classifier's scores.
 
+**Where this runs.** This per-song reading is used when the notebook builds the catalog, so the catalog's ridge model is trained with it. The live service no longer calls Claude for each of a user's songs (see section 6b). A user's songs are scored by the classifier alone and placed by the ridge trained without Claude's inputs (`mood_model_no_llm`). Songs cached from before this change keep their Claude scores.
+
 In the current run Claude scored all 792 English lyrics with no refusals. It agrees only moderately with the classifier (rank correlation 0.46 for valence, 0.40 for arousal), which is expected: they read lyrics differently. Section 7 shows which reading helps more.
+
+## 6b. Claude's check of the finished playlist
+
+Live, Claude is called **once per playlist**, not once per song (`src/tmr/llm_verify.py`, `/verify-playlist` in `lyrics_api.py`). The pipeline is:
+
+1. **Ridge on the whole library.** Every song from the user's listening gets a mood point from its audio features and genre (no API calls).
+2. **DistilRoBERTa on the shortlist.** Songs near the mood path have their Genius lyrics scored by the emotion classifier, and the ridge places them again. The planner orders the playlist.
+3. **Claude checks the result.** One Haiku call gets each song's stage (match, shift, settle), mood estimate, audio features and lyrics (cut to 250 words; no title or artist). It returns up to three mood tags and a theme for each song, the self-harm and substance flags, and whether the song **fits** its stage for the goal. It is told to flag only clear mismatches, such as aggressive lyrics in a Calm session's settle stage.
+4. **Swap misfits.** Each misfit is replaced, in place, by the unused song nearest its mood point whose distance to the goal lies between its neighbours', so the iso order holds. If the misfit is the first or last song, or nothing fits, the planner runs again without it and keeps the songs Claude approved where it can. The replacements are checked once more. That makes at most **two** Claude calls per playlist.
+
+The check has to finish inside the 60-second budget (NFR-1): lyric scoring stops at 40 s, and no check starts after 56 s. If Claude is offline, out of credits or too slow, the playlist is shown as planned. Lyrics fetched for scoring are kept in memory only, for up to an hour, so the check needn't fetch them again. They are never written to disk.
+
+Why: the per-song calls cost about two Haiku calls for every new song in a user's library, up to 240 per playlist. The check costs one or two calls per playlist, about 10k input tokens each. It also looks at what the per-song scores can't: whether a song makes sense at its point in this session.
 
 ## 7. The mood model
 
@@ -132,7 +147,7 @@ Ridge also has a practical advantage: it's a linear formula. The notebook export
 | Ridge (shipped) | 0.35 | 0.45 |
 | Ridge plus the tag scores as extra inputs | 0.36 | 0.44 |
 
-On their own, the tags are clearly weaker than the shipped model, and as extra inputs they add nothing beyond noise. The likely reason is the word-list step: each word was rated on its own, with no music, so squeezing Claude's judgment of a whole song into a few words and averaging them loses information that Claude's direct scores keep. The tags are still readable, so the top three (`mood_tags`) are shown as small labels above each song's explanation, for example `melancholy` `dreamy` `lonely`. The live service asks for them in the same step as the lyric scores.
+On their own, the tags are clearly weaker than the shipped model, and as extra inputs they add nothing beyond noise. The likely reason is the word-list step: each word was rated on its own, with no music, so squeezing Claude's judgment of a whole song into a few words and averaging them loses information that Claude's direct scores keep. The tags are still readable, so the top three (`mood_tags`) are shown as small labels above each song's explanation, for example `melancholy` `dreamy` `lonely`. Live, they come from the playlist check (section 6b).
 
 **In the calm score** (`tmr.scoring.calm_score`): `0.3 × lyric_valence` is one of three terms, alongside arousal and tempo. More positive lyrics are treated as more calming. Instrumentals skip this term.
 

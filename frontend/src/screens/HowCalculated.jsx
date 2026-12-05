@@ -4,8 +4,8 @@
 // Kept short on purpose: one line per step, detail folded away.
 //
 // The exact methods named here live in: logic/mood.js + src/tmr/mood_model.py
-// (ridge), src/tmr/lyrics.py (emotion classifier), src/tmr/llm_lyrics.py
-// (Claude), logic/scoring.js (calm score), logic/planner.js (iso ordering),
+// (ridge), src/tmr/lyrics.py (emotion classifier), src/tmr/llm_verify.py
+// (Claude's playlist check), logic/scoring.js (calm score), logic/planner.js (iso ordering),
 // logic/api.js (pool and filters). Keep this page in step with them.
 import { useEffect, useState } from 'react'
 import { LENGTH_TOLERANCE_MIN, ROUTES } from '../config.js'
@@ -17,6 +17,14 @@ const n = (x) => Number(x).toLocaleString()
 
 /** One holdout metric row from catalog.json meta, e.g. ('ridge', 'valence'). */
 const metric = (meta, model, target) => meta?.holdout_metrics?.find((m) => m.model === model && m.target === target)
+
+/** "For this playlist" lines for the final check step. */
+function checkFacts(check) {
+  if (!check) return []
+  if (check.offline || check.rounds === 0) return ['The check was unavailable this time, so the playlist is shown as planned.']
+  const swapped = check.replaced ? ` ${n(check.replaced)} ${check.replaced === 1 ? 'song was' : 'songs were'} swapped for a better fit.` : ' Every song fit.'
+  return [`Claude checked ${n(check.checked)} of ${n(check.checked + check.unchecked)} songs.${swapped}`]
+}
 
 /** "For this playlist" lines for the lyrics step. */
 function lyricsFacts(lyrics) {
@@ -86,11 +94,15 @@ export default function HowCalculated({ result, onBack }) {
         <span className="how-arrow" aria-hidden="true">↓</span>
         <div className="how-map-row">
           <span className="how-node">Sound<small>ReccoBeats</small></span>
-          <span className="how-node">Lyrics<small>Genius + Claude</small></span>
+          <span className="how-node">Lyrics<small>Genius + DistilRoBERTa</small></span>
         </div>
         <span className="how-arrow" aria-hidden="true">↓</span>
         <div className="how-map-row">
           <span className="how-node how-node-key">Mood score<small>ridge regression</small></span>
+        </div>
+        <span className="how-arrow" aria-hidden="true">↓</span>
+        <div className="how-map-row">
+          <span className="how-node">Final check<small>Claude</small></span>
         </div>
         <span className="how-arrow" aria-hidden="true">↓</span>
         <div className="how-map-row">
@@ -140,8 +152,8 @@ export default function HowCalculated({ result, onBack }) {
         >
           <p>
             Audio features come from the <strong>ReccoBeats</strong> API ({AUDIO_FEATURES.join(', ')}, tempo). Lyrics come
-            from Genius and are scored by an emotion classifier (DistilRoBERTa) and the <strong>Claude API</strong>{' '}
-            (<code>{llm}</code>). Songs with self-harm themes are dropped. Instrumentals are placed by sound alone.
+            from Genius and are scored by an emotion classifier (DistilRoBERTa) running on our own server. Songs with
+            self-harm themes are dropped. Instrumentals are placed by sound alone.
           </p>
         </Step>
 
@@ -174,6 +186,20 @@ export default function HowCalculated({ result, onBack }) {
             Calm score: <code>0.4 × (−arousal) + 0.3 × tempo + 0.3 × lyric valence</code>. Distance to the goal never
             increases from song to song, your genres and artists get a boost, and the total stays within
             ±{LENGTH_TOLERANCE_MIN} minutes of the length you chose.
+          </p>
+        </Step>
+
+        <Step
+          no={6}
+          title="Final check"
+          plain="Claude reads the finished playlist once and swaps out any song whose lyrics work against its place in your session."
+          facts={fresh ? checkFacts(result.check) : []}
+        >
+          <p>
+            One call to the <strong>Claude API</strong> (<code>{llm}</code>) with each song's stage, mood estimate, audio
+            features and lyrics. Titles and artists are not sent. It returns the mood tags shown on each song and flags
+            songs that clearly don't fit, for example aggressive lyrics in a Sleep session's settle stage. A flagged song
+            is replaced by the closest unused song that keeps the path in order, and replacements are checked once more.
           </p>
         </Step>
       </ol>
