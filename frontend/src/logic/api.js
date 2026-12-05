@@ -19,17 +19,6 @@ function distToSegment(song, a, b) {
 
 const RECENT_PENALTY = 0.5
 
-const clampUnit = (x) => Math.max(-1, Math.min(1, x))
-
-/** Apply the user's own mood feedback for this song (storage.getNudges), if any. */
-function nudged(song, nudges) {
-  const n = nudges?.[song.song_id]
-  if (!n || (!n[0] && !n[1])) return song
-  const valence = clampUnit(song.valence + n[0])
-  const arousal = clampUnit(song.arousal + n[1])
-  return { ...song, valence, arousal, est_arousal: arousal, nudged: true }
-}
-
 // FR-3 live lyrics: songs per request (the lyrics server's MAX_TRACKS) and the
 // most requests one playlist makes: the first shortlist, then gap-closing passes.
 const LYRIC_BATCH = 40
@@ -237,7 +226,6 @@ function blendPool(tiers, catalogAll, start, goal, length, tol, taste) {
  * options.rand = random source (e.g. Math.random) for variety between sessions; null = deterministic.
  * options.recent = song_ids from the user's recent sessions, picked less often.
  * options.recentArtists = lead artists (lowercase) from recent sessions, drawn last among near-equal songs.
- * options.nudges = { song_id: [dValence, dArousal] }, the user's mood feedback (storage.getNudges).
  * options.onStage(stage) = progress for the load screen: 'lyrics', then 'ordering'.
  * options.totalBudgetMs = stop lyric passes after this long (NFR-1: playlist within 60 s).
  * options.verify(goal, playlist, { timeoutMs }) = Claude's check of the finished
@@ -264,10 +252,10 @@ export function withDeadline(promise, deadline, fallback) {
 
 export const NFR1_LIMIT_MS = 60000
 
-export async function generatePlaylist(answers, { personal = [], scoreLyrics = null, expand = null, taste = null, budgetMs = 35000, totalBudgetMs = 40000, verify = null, verifyDeadlineMs = 56000, startedAt = null, rand = null, recent = [], recentArtists = [], nudges = null, onStage = () => {} } = {}) {
+export async function generatePlaylist(answers, { personal = [], scoreLyrics = null, expand = null, taste = null, budgetMs = 35000, totalBudgetMs = 40000, verify = null, verifyDeadlineMs = 56000, startedAt = null, rand = null, recent = [], recentArtists = [], onStage = () => {} } = {}) {
   const t0 = startedAt ?? performance.now()
   let lyrics = { asked: 0, scored: 0, offline: false }
-  const vary = { rand, recent: new Set(recent), recentArtists: new Set(recentArtists), nudges }
+  const vary = { rand, recent: new Set(recent), recentArtists: new Set(recentArtists) }
   let first = await buildPlaylist(answers, personal, taste, vary)
 
   // Keep searching the user's listening until their songs cover the path, or
@@ -424,7 +412,7 @@ export function withLyrics(personal, scores, model, fallback = null) {
 
 // exclude = ids (spotify_id, else song_id) the playlist check rejected: never used.
 // keep = ids it approved: preferred, so a rebuild keeps them where they fit.
-async function buildPlaylist(answers, personal, taste, { rand = null, recent = new Set(), recentArtists = new Set(), requireLyrics = false, nudges = null, exclude = null, keep = null } = {}) {
+async function buildPlaylist(answers, personal, taste, { rand = null, recent = new Set(), recentArtists = new Set(), requireLyrics = false, exclude = null, keep = null } = {}) {
   const route = ROUTES[answers.goal]
   const start = answers.mood // iso principle: start where the user actually is
   const goal = route.end
@@ -435,7 +423,7 @@ async function buildPlaylist(answers, personal, taste, { rand = null, recent = n
   const catalog = await loadCatalog()
   // English-language songs only (spec section 5), catalog and the user's own.
   const allowed = (s) => !exclude?.has(idOf(s))
-  const songs = catalog.songs.filter((s) => !nonEnglish(s) && allowed(s)).map((s) => nudged(s, nudges))
+  const songs = catalog.songs.filter((s) => !nonEnglish(s) && allowed(s))
 
   // BPM is a hard filter (spec section 5).
   let pool = songs.filter((s) => route.maxBpm == null || s.bpm <= route.maxBpm)
@@ -477,7 +465,7 @@ async function buildPlaylist(answers, personal, taste, { rand = null, recent = n
 
   // The user's own songs lead (FR-3: familiar music, their genres); the
   // catalog fills in. Same BPM hard filter and lyrics/instrumental choice.
-  const bpmOk = personal.map((s) => nudged(withMood(s), nudges)).filter((s) => !nonEnglish(s) && allowed(s) && (route.maxBpm == null || s.bpm <= route.maxBpm))
+  const bpmOk = personal.map(withMood).filter((s) => !nonEnglish(s) && allowed(s) && (route.maxBpm == null || s.bpm <= route.maxBpm))
   const mine = bpmOk
   const mineTextured = tex.lyrics === 'instrumental' || tex.lyrics === 'lyrics'
     ? mine.filter((s) => s.instrumental === (tex.lyrics === 'instrumental'))

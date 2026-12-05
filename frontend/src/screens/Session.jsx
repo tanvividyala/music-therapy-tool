@@ -2,7 +2,7 @@
 // resolved, otherwise a simulated timer) and shows stage label, commentary
 // and a visual for each track. Every track change updates all three.
 // The aura drifts to each track's mood colour.
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import MoodGrid from '../components/MoodGrid.jsx'
 import MoodRibbon from '../components/MoodRibbon.jsx'
 import { useAura } from '../aura.js'
@@ -10,36 +10,27 @@ import MoodTags from '../components/MoodTags.jsx'
 import SpotifyPlayer from '../components/SpotifyPlayer.jsx'
 import { fmtMin } from './Playlist.jsx'
 
-// #7 mood feedback: [label, axis (0 valence, 1 arousal), direction].
-const FEEDBACK = [
-  ['Felt calmer', 1, -1],
-  ['Felt more intense', 1, 1],
-  ['Felt sadder', 0, -1],
-  ['Felt brighter', 0, 1],
-]
-
 const COMMENTARY = {
   match: (t) => `Meeting you where you are. “${t.title}” reflects how you feel right now. Let it sit with you; there’s nothing to change yet.`,
   shift: (t) => `Starting to shift. “${t.title}” nudges the mood a little closer to where you want to be. Notice your breathing as it plays.`,
   settle: (t) => `Settling in. “${t.title}” is close to your goal. Let yourself stay here and enjoy it.`,
 }
 
-export default function Session({ result, onEnd, onNudge = null }) {
+export default function Session({ result, onEnd }) {
   const { playlist, start, goal } = result
   const [i, setI] = useState(0)
   const [elapsed, setElapsed] = useState(0) // seconds, simulated playback
   const [playing, setPlaying] = useState(false)
   const [dir, setDir] = useState('next') // which way the last track change went, for the swap animation
-  const [told, setTold] = useState({}) // track index -> feedback label given this session
   const track = playlist[i]
   const durSec = track.duration_min * 60
   useAura([track.valence, track.arousal], goal)
 
-  const go = (n) => {
+  const go = useCallback((n) => {
     setDir(n < i ? 'prev' : 'next')
     setI(n)
     setElapsed(0)
-  }
+  }, [i])
   // While the session runs, the aura becomes a full-page wash in the current
   // track's mood colour (the same colour as its spot on the grid).
   useEffect(() => {
@@ -53,9 +44,22 @@ export default function Session({ result, onEnd, onNudge = null }) {
     const id = setInterval(() => setElapsed((e) => e + 1), 1000)
     return () => clearInterval(id)
   }, [playing, track.spotify_id])
+  // Left / right arrow keys go to the previous / next track. Ignored while
+  // typing in a field or with a modifier held (browser shortcuts).
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+      const t = e.target
+      if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return
+      if (e.key === 'ArrowRight' && i < playlist.length - 1) { e.preventDefault(); go(i + 1) }
+      else if (e.key === 'ArrowLeft' && i > 0) { e.preventDefault(); go(i - 1) }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [i, playlist.length, go])
   useEffect(() => {
     if (elapsed >= durSec && i < playlist.length - 1) go(i + 1)
-  }, [elapsed, durSec, i, playlist.length])
+  }, [elapsed, durSec, i, playlist.length, go])
 
   return (
     <section className="session">
@@ -109,27 +113,6 @@ export default function Session({ result, onEnd, onNudge = null }) {
             <MoodTags tags={track.mood_tags} />
             <p className="muted">{track.explanation}</p>
           </div>
-          {/* Mood feedback: corrects where this song sits for future playlists. */}
-          {onNudge && track.song_id != null && (
-            <div className="mood-feedback" role="group" aria-label="Did this song feel different than expected?">
-              <span className="muted">Not what you expected? This song</span>
-              {FEEDBACK.map(([label, axis, d]) => (
-                <button
-                  key={label}
-                  type="button"
-                  className="btn btn-quiet"
-                  aria-pressed={told[i] === label}
-                  onClick={() => {
-                    onNudge(track.song_id, axis, d)
-                    setTold({ ...told, [i]: label })
-                  }}
-                >
-                  {label.toLowerCase()}
-                </button>
-              ))}
-              {told[i] && <span className="muted" role="status">Thanks. Muiso will place it there next time.</span>}
-            </div>
-          )}
         </div>
 
         <div className="session-grid">

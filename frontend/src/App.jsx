@@ -140,7 +140,6 @@ export default function App() {
         taste: taste?.taste,
         scoreLyrics: fetchLyricScores,
         verify: verifyPlaylist,
-        nudges: store.getNudges(user.id),
         onStage: progress,
         startedAt,
       })
@@ -262,7 +261,7 @@ export default function App() {
         <HowCalculated result={result} onBack={() => setScreen('playlist')} />
       )}
       {!loading && screen === 'session' && result && (
-        <Session result={result} onEnd={() => setScreen('playlist')} onNudge={(songId, axis, dir) => store.nudgeSong(user.id, songId, axis, dir)} />
+        <Session result={result} onEnd={() => setScreen('playlist')} />
       )}
       {!loading && screen === 'history' && (
         <History

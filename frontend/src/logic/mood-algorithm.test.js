@@ -1,9 +1,8 @@
 // Mood-algorithm fixes (FR-3): audio-anchored arousal, Claude's lyric valence
-// in the calm score, worded explanations, Release's bent route, the user's
-// mood feedback, and the iso order still holding with all of them.
+// in the calm score, worded explanations, Release's bent route,
+// and the iso order still holding with all of them.
 import { describe, expect, it } from 'vitest'
 import { ROUTES } from '../config.js'
-import { generatePlaylist } from './api.js'
 import { audioArousalRaw, blendArousal, estimateMood, featureRow } from './mood.js'
 import { distance, distToPath, explain, orderPlaylist, pointAtGoalDistance, routePath } from './planner.js'
 import { calmScore } from './scoring.js'
@@ -103,30 +102,5 @@ describe('Release bends through its peak', () => {
     const straight = orderPlaylist(pool, start, goal, 45)
     const off = (l) => l.reduce((s, x) => s + distToPath(x, routePath(start, goal, via)), 0) / l.length
     expect(off(list)).toBeLessThan(off(straight))
-  })
-})
-
-describe('the user\'s mood feedback moves a song', () => {
-  it('a nudged song is placed at its corrected mood and says so', async () => {
-    const songs = []
-    for (let v = -0.9; v <= 0.91; v += 0.3) {
-      for (let a = -0.9; a <= 0.91; a += 0.3) {
-        const n = songs.length
-        const mood = [Math.round(v * 100) / 100, Math.round(a * 100) / 100]
-        songs.push({ song_id: `spotify:t${n}`, spotify_id: `t${n}`, title: `Track ${n}`, artist: `A${n % 9}`, genre: 'pop', bpm: 80, duration_min: 3.5,
-          lyric_valence: 0, lyricsChecked: true, lyricStatus: 'scored', instrumental: false, mood, valence: mood[0], arousal: mood[1], source: 'top' })
-      }
-    }
-    const answers = { mood: ROUTES.Calm.start, goal: 'Calm', length: 30, genres: [], texture: { lyrics: '', loudness: '', familiarity: '' } }
-    const plain = await generatePlaylist(answers, { personal: songs })
-    const last = plain.playlist[plain.playlist.length - 1]
-    // Tell Muiso the closing song actually felt much more intense.
-    const res = await generatePlaylist(answers, { personal: songs, nudges: { [last.song_id]: [0, 0.6] } })
-    const again = res.playlist.find((t) => t.song_id === last.song_id)
-    if (again) {
-      expect(again.arousal).toBeCloseTo(last.arousal + 0.6, 6)
-      expect(again.explanation).toMatch(/your feedback/)
-    }
-    expect(res.playlist[res.playlist.length - 1].song_id).not.toBe(last.song_id)
   })
 })

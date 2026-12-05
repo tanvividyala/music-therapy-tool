@@ -42,23 +42,6 @@ export function updateSession(u, sessionId, patch) {
   write(u, 'sessions', getSessions(u).map((s) => (s.session_id === sessionId ? { ...s, ...patch } : s)))
 }
 
-// Mood feedback: per song, how far to move its estimated [valence, arousal]
-// next time, from the user's "felt calmer / more intense / sadder / brighter"
-// buttons in the session. Stored like the answers above: this device only.
-export const NUDGE_STEP = 0.15
-export const NUDGE_MAX = 0.6
-export const getNudges = (u) => read(u, 'moodNudges', {})
-
-/** axis 0 = valence, 1 = arousal; dir = +1 or -1. Returns the song's new offset. */
-export function nudgeSong(u, songId, axis, dir) {
-  const all = getNudges(u)
-  const cur = all[songId] || [0, 0]
-  const next = [...cur]
-  next[axis] = Math.max(-NUDGE_MAX, Math.min(NUDGE_MAX, Math.round((cur[axis] + dir * NUDGE_STEP) * 100) / 100))
-  write(u, 'moodNudges', { ...all, [songId]: next })
-  return next
-}
-
 export function clearUserData(u) {
   getSessions(u).forEach((s) => deletePilotSession(s.session_id))
   Object.keys(localStorage).filter((k) => k.startsWith(`muiso.user.${u}.`)).forEach((k) => localStorage.removeItem(k))

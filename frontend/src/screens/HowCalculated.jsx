@@ -165,8 +165,7 @@ export default function HowCalculated({ result, onBack }) {
         >
           <p>
             <strong>Ridge regression</strong> trained on MuSe labels{inputs ? `, with ${inputs} inputs` : ''}: audio features,
-            lyric scores and genre. Arousal leans mostly on energy and loudness. Feedback you give during a session nudges a
-            song's score, on this device only.
+            lyric scores and genre. Arousal leans mostly on energy and loudness.
           </p>
           {rv && ra && (
             <p>

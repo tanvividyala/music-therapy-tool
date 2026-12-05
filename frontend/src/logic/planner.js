@@ -140,7 +140,7 @@ function sourcePhrase(song) {
 export function explain(song, stageName, start, goal) {
   const instrumental = song.instrumental ?? song.lyric_valence == null
   const desc = [`${tempoWord(song.bpm)} (${Math.round(song.bpm)} BPM)`, ...traits(song)].join(', ')
-  const what = `A ${desc} ${instrumental ? 'instrumental' : 'song'}${instrumental ? '' : lyricPhrase(song)}${sourcePhrase(song)}${song.nudged ? ' (placed using your feedback on it)' : ''}`
+  const what = `A ${desc} ${instrumental ? 'instrumental' : 'song'}${instrumental ? '' : lyricPhrase(song)}${sourcePhrase(song)}`
   // Song moods are estimates (see "How was this calculated?"), so closeness is
   // said in words, not as a distance with false precision.
   if (stageName === 'match') {

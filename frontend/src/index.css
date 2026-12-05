@@ -471,10 +471,8 @@ button.link:hover { color: var(--color-ink); text-decoration: underline; text-de
 .session-track { font-size: var(--text-2xl); }
 .session-track .muted { font-size: inherit; }
 .commentary { font-size: var(--text-lead); line-height: 1.5; color: var(--color-ink-2); max-width: 48ch; }
-.player { border-radius: var(--radius-card); border: 0; }
+.player { width: 100%; max-width: 30rem; border-radius: var(--radius-card); border: 0; }
 .player iframe { display: block; border: 0; border-radius: var(--radius-card); }
-.mood-feedback { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs, 0.25rem) var(--space-sm, 0.5rem); margin-top: var(--space-md); }
-.mood-feedback .btn[aria-pressed='true'] { text-decoration: underline; }
 .sim-player { display: grid; gap: var(--space-sm); width: 100%; max-width: 36rem; }
 .sim-row { display: flex; align-items: center; gap: var(--space-md); }
 .sim-row progress {
